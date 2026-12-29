@@ -11,31 +11,31 @@ A third-person character controller for Godot 4.8 with motion matching, parkour 
 
 Unreal Engine 5.9 appears on the left and Godot 4.8 on the right. Watch how the characters plant their feet, turn and recover from impacts. [Capture notes](docs/comparison.md)
 
-**Sprint and stop · 0.5×**
+**Sprint and stop · 0.25×**
 
 ![Sprint and braking in Unreal Engine and Godot](docs/media/sprint.gif)
 
-**Running jump · 0.5×**
+**Running jump · 0.25×**
 
 ![Running jump and landing in Unreal Engine and Godot](docs/media/jump.gif)
 
-**180° turn · 0.5×**
+**180° turn · 0.25×**
 
 ![Direction reversal in Unreal Engine and Godot](docs/media/pivot.gif)
 
-**Climb from standing · 2.5 m wall · 0.5×**
+**Climb from standing · 2.5 m wall · 0.25×**
 
 ![Climbing onto a high wall from a standstill in Unreal Engine and Godot](docs/media/climb.gif)
 
-**Running hurdle · 1 m barrier · 0.5×**
+**Running hurdle · 1 m barrier · 0.25×**
 
 ![Clearing a low barrier on the run in Unreal Engine and Godot](docs/media/hurdle.gif)
 
-**Vault · 2.5 m drop · 0.5×**
+**Vault · 2.5 m drop · 0.25×**
 
 ![Vaulting over a railing and landing on the lower floor in Unreal Engine and Godot](docs/media/vault.gif)
 
-**High fall · 30.2 m platform · 0.5×**
+**High fall · 30.2 m platform · 0.25×**
 
 ![Running off the high platform and landing in Unreal Engine and Godot](docs/media/drop.gif)
 
@@ -57,7 +57,7 @@ For this capture, a script plays the paired animations in Unreal and switches bo
 
 ![Shoulder tackle followed by both characters falling in Unreal and Godot](docs/media/action.gif)
 
-**Vault trajectory preview · 0.5×**
+**Vault trajectory preview · 0.25×**
 
 In Godot, switch to Mover with **N**, then press **P** to show the trajectory overlay. Approach the rail, press **Space** to vault, and follow the arc to the lower floor.
 
