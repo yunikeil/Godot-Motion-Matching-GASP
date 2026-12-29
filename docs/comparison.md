@@ -73,7 +73,9 @@ Both captures use Mover gameplay at the same elevated rail, viewed from a fixed 
 
 ## Capture method
 
-The first seven comparisons run the simulation at 60 Hz with camera-facing strafing disabled. The ground clips use a side camera at a fixed height. The running jump uses a wider view. The camera follows elevation during the vault and high fall. Each clip uses every second simulation tick. The first seven comparisons and the vault trajectory play at 15 fps for **0.5×** speed. The split-screen opening of the [README demo](../README.md) plays excerpts from the sprint, hurdle and reversal at 30 fps for normal speed. The first seven pairs use a shared input timeline and no interpolation or shifts to match foot contacts. The pendulum and zero-gravity captures use Mover in RagdollLevel at 60 Hz. The pendulum and zero-gravity clips sample every fourth simulation tick without shifting either timeline. The tackle uses the aligned 30 fps captures described above. All three gallery clips play at a nominal 7.5 fps for **0.5×** speed.
+All eleven comparisons sample every second tick of a 60 Hz simulation. They capture 30 frames per simulated second and play at 15 fps for **0.5×** speed. The [README demo](../README.md) keeps its excerpts at **1×**.
+
+The first seven comparisons disable camera-facing strafing and use a shared input timeline without interpolation or shifts to match foot contacts. Ground clips use a fixed-height side camera. The running jump uses a wider view, and the camera follows elevation during the vault and high fall. The pendulum and zero-gravity captures use Mover in RagdollLevel without shifting either timeline. The tackle is aligned on shoulder contact as described above.
 
 The clips show individual runs. See the [UE 5.9 measurements and known differences](ue59-audit.md) for numerical comparisons.
 
