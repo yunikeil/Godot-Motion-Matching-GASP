@@ -1,5 +1,5 @@
 extends Node3D
-# UE 5.7 DefaultLevel, relative to PlayerStart. Only this station owns the layout.
+# UE 5.9 DefaultLevel, relative to PlayerStart. Only this station owns the layout.
 const Layout = preload("res://scenes/demos/course_layout.json")
 const Grid = preload("res://scenes/demos/course_grid.gdshader")
 const NAMES := ["HURDLE", "CLIMB", "COMBO", "VAULT", "CATCH", "DROP", "SLOPE"]
@@ -134,9 +134,9 @@ func _physics_process(dt: float) -> void:
 		w.reset_momentum()
 		w.velocity = Vector3.ZERO
 		w.global_position = destinations[i]+Vector3.UP*.012
-		w.global_rotation.y = 0.
-		w.traveller.orbit.reset(0.,-.18)
-		w.traveller.reset_interpolation()
+		# Teleporter_Sender reads the incoming actor rotation, preserving the view.
+		w.traveller.reset_interpolation(true)
+		lab.get_node("FullBody").reset_motor()
 		_cooldown = .45
 		return
 # UE DefaultLevel button locations relative to PlayerStart.
@@ -145,13 +145,15 @@ var _over := -1
 
 func enable_station():
 	add_child(preload("res://scenes/demos/parkour_landscape.scn").instantiate())
+	var levels: Dictionary = Layout.data.levels
 	for row in [
 		[Vector3(-2,0,2),"01",Color(.057292,.057292,.057292)],
 		[Vector3(0,0,2),"02",Color(.359375,.359375,.359375)],
 		[Vector3(2,0,2),"03",Color(.174138,.160482,.354167)],
 		[Vector3(3.5,0,-1),"F5    CAMERA",Color(.109288,.028993,.577581)],
 		[Vector3(5,0,-1),"M    MODEL",Color(.109777,.338542,.093452)],
-		[Vector3(-6.126681,0,2.009715),"F9    NPC",Color(.1,.37,.31)]
+		[_vec(levels.NPCLevel),"F9    NPC",Color(.1,.37,.31)],
+		[_vec(levels.RagdollLevel),"RAGDOLL",Color(.44,.12,.06)]
 	]:
 		var plate := MeshInstance3D.new()
 		var mesh := BoxMesh.new()
@@ -164,7 +166,8 @@ func enable_station():
 		add_child(plate)
 		_buttons.append(plate)
 		_label(plate.position+Vector3.UP*.025,row[1],.0023,true)
-	_label(Vector3(-6.126681,1.,2.009715),"NPC LEVEL",.004,false)
+	_label(_vec(levels.NPCLevel)+Vector3.UP,"NPC LEVEL",.004,false)
+	_label(_vec(levels.RagdollLevel)+Vector3.UP,"RAGDOLL LEVEL",.004,false)
 
 func _station_step(position: Vector3):
 	var selected := -1
@@ -179,3 +182,4 @@ func _station_step(position: Vector3):
 		3: lab.get_node("Caption").say(lab.camera_presets.cycle(),1.5,true)
 		4: lab.get_node("Caption").say(lab.visuals.cycle(),1.5,true)
 		5: get_tree().call_deferred("change_scene_to_file","res://scenes/demos/npc_level.tscn")
+		6: get_tree().call_deferred("change_scene_to_file","res://scenes/demos/ragdoll_level.tscn")

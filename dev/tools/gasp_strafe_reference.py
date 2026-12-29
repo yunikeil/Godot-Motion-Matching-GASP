@@ -1,4 +1,4 @@
-"""Capture the eight strafe directions in a disposable UE 5.7 project at 60 Hz."""
+"""Capture the eight strafe directions in a disposable UE 5.9 project at 60 Hz."""
 import unreal as ue
 import math
 import csv
@@ -12,6 +12,7 @@ levels.load_level("/Game/Levels/DefaultLevel")
 stream = (out / "strafe.csv").open("w", newline="")
 writer = csv.writer(stream)
 frame = 0
+ticks = 0
 
 
 def stop():
@@ -22,10 +23,15 @@ def stop():
 
 
 def tick(dt):
-    global frame
+    global frame, ticks
     try:
         world = editor.get_game_world()
         if not world:
+            return
+        ticks += 1
+        if ticks > 5000:
+            raise TimeoutError("PIE could not collect the complete route")
+        if ticks < 55:
             return
         actor = ue.GameplayStatics.get_player_character(world, 0)
         if not actor:
@@ -45,7 +51,9 @@ def tick(dt):
             actor.character_movement.stop_movement_immediately()
             actor.set_actor_location_and_rotation(ue.Vector(-2500, 0, 89), ue.Rotator(yaw=0), False, True)
             actor.get_controller().set_control_rotation(ue.Rotator(yaw=0))
-        if (i, n) in [(8, 3), (16, 3), (16, 9), (17, 3), (18, 3), (19, 3), (20, 3), (21, 3), (22, 3), (23, 3)]:
+        # UE 5.9 keeps the crouch toggle across teleports. Press once at
+        # the start of the crouch group to measure all eight directions.
+        if (i, n) in [(8, 3), (16, 3), (16, 9)]:
             key = "LeftControl" if i <= 16 and n == 3 else "C"
             ue.SystemLibrary.execute_console_command(world, "Input.+key " + key)
         if n in [5,11]:
@@ -64,4 +72,8 @@ def tick(dt):
 
 handle = ue.register_slate_post_tick_callback(tick)
 ue.EditorPythonScripting.set_keep_python_script_alive(True)
+# Change the PIE default pawn on this disposable editor process only.
+game_mode = ue.load_class(None, "/Game/Blueprints/GM_Sandbox.GM_Sandbox_C")
+character = ue.load_class(None, "/Game/Blueprints/SandboxCharacter_CMC.SandboxCharacter_CMC_C")
+ue.get_default_object(game_mode).set_editor_property("DefaultPawnClass",character)
 levels.editor_request_begin_play()

@@ -4,6 +4,7 @@ const Foley = preload("res://integrations/gasp_foley.gd")
 
 func turn_contacts() -> void:
 	var lab = preload("res://scenes/demos/default_level.tscn").instantiate()
+	lab.start_mover = false
 	root.add_child(lab)
 	await frames(36)
 	lab.set_physics_process(false)
@@ -53,6 +54,20 @@ func turn_contacts() -> void:
 	await frames(3)
 
 func test() -> void:
+	# Neutral uses clip keys, Relaxed keeps the gallery asset names.
+	var cues: Dictionary = Foley.SCUFFS.data
+	var relaxed := 0
+	var events := 0
+	for key: String in cues:
+		if key.begins_with("M_Relaxed_"): relaxed += 1
+		var previous := 0.
+		for event: Array in cues[key]:
+			check(event.size()==2 and event[0]>=previous and int(event[1]) in [0,1],"Invalid cue in "+key)
+			previous = event[0]
+			events += 1
+	check(cues.size()==100 and relaxed==2 and events==102,"Incomplete 5.9 shoe scuff tracks")
+	check(cues.has("M_Relaxed_Slide_FootOut_Into_Rfoot") and cues.has("M_Relaxed_Slide_KneesOut_Into_Rfoot"),
+			"Lost original Relaxed slide keys")
 	var bank := load(Foley.BANK_PATH)
 	var sources := 0
 	for category in bank.get_meta_list():

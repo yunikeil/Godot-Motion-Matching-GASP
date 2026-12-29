@@ -1,8 +1,10 @@
 # Comparison with Game Animation Sample 5.7
 
+**Historical results.** See the [current 5.9 audit](ue59-audit.md) for new captures, asset counts and limitations.
+
 This report describes the local port as of December 18, 2026. The reference captures came from a local installation of Epic Games’ sample. Godot checks ran at a fixed 60 Hz without capturing the mouse. The [log of 25 checks](checks.txt) contains the recorded results. To repeat the checks, run `pwsh -File dev/tools/verify.ps1` from the project root.
 
-[View the half-speed comparisons](comparison.md) for sprinting, jumping and turning. The full suite also includes [diagonal sprint transitions](../dev/tests/gasp_diagonal_sprint_check.gd) in both directions.
+[View the v0.1.0 half-speed comparisons](https://github.com/yunikeil/Godot-Motion-Matching-GASP/blob/v0.1.0/docs/comparison.md) for sprinting, jumping and turning. The full suite also includes [diagonal sprint transitions](../dev/tests/gasp_diagonal_sprint_check.gd) in both directions.
 
 ## Short steps and camera turns
 
@@ -32,7 +34,7 @@ Brightness, fog distance and shadow softness were adjusted by comparing frames. 
 | Hurdle, mantle and climb from a standstill | Durations in ticks, Unreal → Godot, were 85 → 85, 113 → 114 and 142 → 140. | No movement input held |
 | The same three obstacles with movement held | 51 → 52, 87 → 88 and 103 → 104 ticks | Both engines selected the same clips. Hand contacts were not compared on every frame. |
 
-Reference data and checks include the [CMC recording](../dev/tests/fixtures/cmc_57.txt), [directions](../dev/tests/fixtures/directions_57.json), [camera motion](../dev/tests/fixtures/orbit_57.txt), [Mover recording](../dev/tests/fixtures/mover_57.txt) and [six traversal cases](../dev/tests/gasp_transit_check.gd).
+The historical reference files are preserved at Git revision `00761c6`. The current fixtures include the [CMC recording](../dev/tests/fixtures/cmc_59.txt), [directions](../dev/tests/fixtures/directions_59.json), [camera motion](../dev/tests/fixtures/orbit_59.txt), [Mover recording](../dev/tests/fixtures/mover_59.txt) and [six traversal cases](../dev/tests/gasp_transit_check.gd).
 
 ## Checks within Godot
 
@@ -44,7 +46,7 @@ Reference data and checks include the [CMC recording](../dev/tests/fixtures/cmc_
 
 ## Asset coverage
 
-The [inventory](inventory.csv) uses the Unreal Asset Registry for the two selected levels and shared content under `/Game`. Its 3,085 packages include 1,503 AnimSequence assets, 154 PoseSearchDatabase assets, 28 PoseSearchSchema assets, 17 AnimBlueprint assets, 12 ControlRigBlueprint assets and two maps. The exported actor lists contain 98 entries for DefaultLevel and 14 for NPCLevel after filtering. Unreal actor counts and Godot node counts differ.
+The historical inventory at that revision used the Unreal Asset Registry for the two selected levels and shared content under `/Game`. Its 3,085 packages include 1,503 AnimSequence assets, 154 PoseSearchDatabase assets, 28 PoseSearchSchema assets, 17 AnimBlueprint assets, 12 ControlRigBlueprint assets and two maps. The exported actor lists contain 98 entries for DefaultLevel and 14 for NPCLevel after filtering. Unreal actor counts and Godot node counts differ.
 
 | Inventory label | Count | Meaning |
 | --- | ---: | --- |

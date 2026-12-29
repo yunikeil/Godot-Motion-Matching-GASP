@@ -13,7 +13,9 @@ reg = ue.AssetRegistryHelpers.get_asset_registry()
 reg.scan_paths_synchronous([base], True)
 assets = sorted((i for i in reg.get_assets_by_path(base, recursive=True)
                  if str(i.asset_class_path.asset_name) == "AnimSequence"), key=lambda i:str(i.package_name))
-assert len(assets) == 1374, len(assets)
+if not assets or len({str(a.asset_name) for a in assets}) != len(assets):
+    raise ValueError("Empty UEFN archive or duplicate clip identifiers")
+ue.log(f"Exporting {len(assets)} UEFN sequences")
 dest.mkdir(exist_ok=True,parents=True)
 lib = ue.AnimationLibrary
 opts = ue.FbxExportOption()

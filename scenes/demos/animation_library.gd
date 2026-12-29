@@ -63,7 +63,7 @@ func _build_ui():
 	panel.offset_bottom = -54
 	panel.add_theme_constant_override("separation",18)
 	var title := Label.new()
-	title.text = "GASP    /    UEFN      ·      1,374"
+	title.text = "GASP    /    UEFN      ·      %d" % index.size()
 	title.add_theme_font_size_override("font_size",46)
 	panel.add_child(title)
 	search.placeholder_text = "Search   ·   Sprint, Vault, Relaxed…"
@@ -72,6 +72,16 @@ func _build_ui():
 	search.text_submitted.connect(func(_value): clips.grab_focus())
 	search.add_theme_font_size_override("font_size",32)
 	panel.add_child(search)
+	var filters := HBoxContainer.new()
+	filters.add_theme_constant_override("separation",10)
+	panel.add_child(filters)
+	for keyword in ["All","Relaxed","Tackle","Takedown","Ragdoll","LookAtPOI"]:
+		var button := Button.new()
+		button.text = keyword
+		button.add_theme_font_size_override("font_size",23)
+		button.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		button.pressed.connect(_quick_filter.bind("" if keyword=="All" else keyword))
+		filters.add_child(button)
 	clips.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	clips.add_theme_font_size_override("font_size",26)
 	clips.add_theme_constant_override("v_separation",10)
@@ -97,6 +107,11 @@ func _build_ui():
 	help.add_theme_font_size_override("font_size",27)
 	help.text = "Space   Play / pause       RMB   Orbit       Wheel   Zoom       F4   Back to course"
 	footer.add_child(help)
+
+func _quick_filter(query: String):
+	search.text = query
+	filter_clips(query)
+	clips.grab_focus()
 
 func filter_clips(query: String):
 	clips.clear()

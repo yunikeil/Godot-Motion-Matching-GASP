@@ -1,12 +1,18 @@
-"""Capture the CMC route in a scratch GASP 5.7 project or convert a CSV offline.
+"""Capture the CMC route in a scratch GASP 5.9 project or convert a CSV offline.
 
 UnrealEditor-Cmd -ExecutePythonScript=... -RenderOffscreen -NoMouse
 -UseFixedTimeStep -FPS=60 -EnablePlugins=PythonScriptPlugin -unattended
 The map gets an unsaved flat floor. Run on a disposable project copy.
 Set GASP_TURN_REFERENCE=1 for the 816-frame, 15-joint camera/keyboard route.
 Set GASP_ORBIT_REFERENCE=1 for the held-forward sprint and camera flicks.
-Convert that capture with python dev/tools/gasp_reference.py --orbit orbit_reference.csv dev/tests/fixtures/orbit_57.txt
+Convert that capture with python dev/tools/gasp_reference.py --orbit orbit_reference.csv dev/tests/fixtures/orbit_59.txt
 Set GASP_EXTENDED_JOINTS=1 for the same joints on the default CMC route.
+Set GASP_REVERSAL_REFERENCE=1 and GASP_POSE_SKELETON for the north/south
+sprint reversal and run chain. Set GASP_REVERSAL_APPROACH to 88 or 111
+to record a separately named sprint reversal. Convert the default capture with:
+python dev/tools/gasp_reference.py --reversal Saved/reversal_reference.csv Saved/reversal.pose dev/tests/fixtures
+For the longer approaches, use the matching Saved/reversal_88_reference.csv
+and Saved/reversal_88.pose paths and append the approach tick count (88 or 111).
 Optionally set GASP_POSE_SKELETON to the absolute path of native/bones.json
 to also save one world-space transform per joint for the Godot comparison.
 Standalone Python for the default reference takes trace.csv and output.txt.
@@ -14,12 +20,32 @@ Standalone Python for the default reference takes trace.csv and output.txt.
 from array import array
 import csv
 import json
-from math import cos, degrees, radians, sin
+from math import atan2, cos, degrees, radians, sin
 import os
 from pathlib import Path
 import re
 import sys
+from struct import unpack_from
 import traceback
+
+
+def convert_directions(source, dest):
+    """Keep the same two observation ticks for each of the 24 PIE trials."""
+    with open(source, newline="", encoding="utf-8-sig") as stream:
+        rows = list(csv.reader(stream))
+    if len(rows) != 24 * 158:
+        raise ValueError("Incomplete strafe trace")
+    trials = []
+    for i in range(24):
+        start, stop = rows[i * 158 + 102], rows[i * 158 + 122]
+        gait = ("Run", "Walk", "Crouch")[i // 8]
+        if (start[:2] != [str(i), "102"] or stop[:2] != [str(i), "122"]
+                or not start[6].startswith("M_Neutral_" + gait + "_")
+                or not stop[6].startswith("M_Neutral_" + gait + "_")):
+            raise ValueError(f"Incorrect gait or missing ticks in {gait} trial {i}")
+        trials.append([i, float(start[2]) / 100, float(start[3]) / 100,
+                       start[6].removeprefix("M_Neutral_"), stop[6].removeprefix("M_Neutral_")])
+    Path(dest).write_text(json.dumps(trials, indent=1) + "\n", encoding="utf-8", newline="\n")
 
 
 def convert(source, dest):
@@ -93,39 +119,96 @@ def convert_orbit(source, dest):
     Path(dest).write_bytes(("\n".join(lines)+"\n").encode())
 
 
+def convert_reversal(csv_path, pose_path, output_dir, approach=82):
+    approach = reversal_approach(approach)
+    pose = Path(pose_path)
+    bones = json.loads(pose.with_suffix(".pose.json").read_text(encoding="utf-8"))
+    data = pose.read_bytes()
+    stride = 28 * len(bones)
+    with open(csv_path, encoding="utf-8", newline="") as stream:
+        samples = {int(row[0]): row for row in csv.reader(stream)}
+    if not bones or bones[0] != "root" or len(data) != 537 * stride:
+        raise ValueError("Expected root-first UE reversal pose capture, frames 146 to 682")
+    if approach == 82:
+        routes = ((228, 67, "sprint"), (539, 140, "chain"))
+    else:
+        routes = ((146 + approach, 67, f"sprint_{approach}"),)
+    for first, count, gait in routes:
+        origin = samples[first - 1]
+        lines = []
+        for tick in range(first, first + count):
+            row = samples[tick]
+            if abs(float(row[1]) - float(samples[tick - 1][1]) - 1/60) > .00001:
+                raise ValueError(f"Unexpected time step at {tick}")
+            if not row[15].startswith("M_Neutral_"):
+                raise ValueError(f"Missing selected animation at {tick}")
+            _, _, _, qx, qy, qz, qw = unpack_from("<7f", data, (tick-146)*stride)
+            yaw = degrees(atan2(2*(qw*qz+qx*qy), 1-2*(qy*qy+qz*qz)))
+            z = (float(origin[2]) - float(row[2])) / 100
+            x = (float(row[3]) - float(origin[3])) / 100
+            speed = -float(row[5]) / 100
+            lines.append(f"{z:.6f},{x:.6f},{speed:.6f},{-90-yaw:.6f},{row[15].removeprefix('M_Neutral_')}")
+        Path(output_dir, f"reversal_{gait}_59.txt").write_text("\n".join(lines)+"\n", encoding="utf-8", newline="\n")
+
+
+def reversal_approach(value):
+    approach = int(value)
+    if approach not in (82, 88, 111):
+        raise ValueError("Expected a reversal approach of 82, 88 or 111 ticks")
+    return approach
+
+
 def capture(ue):
     editor = ue.get_editor_subsystem(ue.UnrealEditorSubsystem)
     levels = ue.get_editor_subsystem(ue.LevelEditorSubsystem)
     scripting = ue.EditorPythonScripting
     output = Path(ue.Paths.convert_relative_path_to_full(ue.Paths.project_saved_dir()))
+    reversal = os.environ.get("GASP_REVERSAL_REFERENCE") == "1"
     orbit = os.environ.get("GASP_ORBIT_REFERENCE") == "1"
     turns = orbit or os.environ.get("GASP_TURN_REFERENCE") == "1"
     output_name = "turns_reference.csv" if turns else "cmc_reference.csv"
-    if orbit:
+    approach = reversal_approach(os.environ.get("GASP_REVERSAL_APPROACH", 82)) if reversal else 82
+    reverse_frame = 145 + approach
+    reversal_name = "reversal" if approach == 82 else f"reversal_{approach}"
+    if reversal:
+        output_name = f"{reversal_name}_reference.csv"
+    elif orbit:
         output_name = "orbit_reference.csv"
     bones = ("ball_l", "ball_r", "pelvis", "head")
-    if turns or os.environ.get("GASP_EXTENDED_JOINTS") == "1":
+    if reversal or turns or os.environ.get("GASP_EXTENDED_JOINTS") == "1":
         bones += ("thigh_l", "thigh_r", "calf_l", "calf_r", "foot_l", "foot_r",
                   "ik_foot_l", "ik_foot_r", "clavicle_l", "clavicle_r", "root")
     rig_path = os.environ.get("GASP_POSE_SKELETON")
     replay = None
+    if reversal and not rig_path:
+        raise ValueError("GASP_REVERSAL_REFERENCE requires GASP_POSE_SKELETON")
     if rig_path:
         rig = json.loads(Path(rig_path).read_text(encoding="utf-8-sig"))[0]
         if not rig or rig[0] != "root" or len(set(rig)) != len(rig):
             raise ValueError("Invalid UEFN bone order in GASP_POSE_SKELETON")
         if array("f").itemsize != 4 or sys.byteorder != "little":
             raise ValueError("Pose capture requires little-endian 32-bit floats")
-        path = output / ("orbit.pose" if orbit else "turn.pose" if turns else "cmc.pose")
+        path = output / (f"{reversal_name}.pose" if reversal else "orbit.pose" if orbit else "turn.pose" if turns else "cmc.pose")
         path.with_suffix(".pose.json").write_text(json.dumps(rig), encoding="utf8")
         replay = path.open("wb")
     stream = (output / output_name).open("w", encoding="utf8", newline="")
     writer = csv.writer(stream)
+    # In a local Windows PIE run the trace and QPC share one clock. Take
+    # a boundary after each animation update, before the next player input.
+    cadence = None
+    if os.environ.get("GASP_RECORD_CLOCK") == "1":
+        import ctypes
+        qpc = ctypes.windll.kernel32.QueryPerformanceCounter
+        count = ctypes.c_int64()
+        cadence = (output / output_name.replace(".csv", ".clock")).open("w", encoding="ascii")
     frames = 0
     ticks = 0
 
     def stop():
         ue.unregister_slate_post_tick_callback(handle)
         stream.close()
+        if cadence:
+            cadence.close()
         if replay:
             replay.close()
         levels.editor_request_end_play()
@@ -135,10 +218,12 @@ def capture(ue):
         nonlocal ticks, frames
         try:
             ticks += 1
-            if ticks > 9000:
+            if ticks > 2400:
                 raise TimeoutError("PIE did not initialize Pose Search")
             world = editor.get_game_world()
             if not world:
+                return
+            if ticks < 55:
                 return
             pawn = ue.GameplayStatics.get_player_character(world, 0)
             if not pawn:
@@ -148,20 +233,33 @@ def capture(ue):
                 return
             frames += 1
             n = frames
+            if cadence:
+                if not qpc(ctypes.byref(count)):
+                    raise RuntimeError("Cannot read QPC")
+                cadence.write(f"{n},{count.value}\n")
             if n == 25:
                 ue.SystemLibrary.execute_console_command(world, "t.MaxFPS 60")
             if n == 50:
                 pawn.set_actor_location(ue.Vector(0, 0, 5000), False, True)
-            if n in ((115,) if orbit else (115, 793) if turns else (115, 255, 620, 740)):
+            state_changes = ((115, reverse_frame + 83) if reversal else (115,) if orbit else
+                             (115, 793) if turns else (115, 255, 620, 740))
+            if n in state_changes:
                 state = pawn.get_editor_property("CharacterInputState")
                 text = state.export_text()
-                for key, value in (("WantsToSprint", n == (115 if turns else 255)),
-                                   ("WantsToWalk", n == (793 if turns else 115)),
+                for key, value in (("WantsToSprint", n == (115 if turns or reversal else 255)),
+                                   ("WantsToWalk", not reversal and n == (793 if turns else 115)),
                                    ("WantsToStrafe", False)):
                     text = re.sub("("+key+"[^=]*=)(True|False)", lambda m: m[1]+str(value), text)
                 state.import_text(text)
                 pawn.set_editor_property("CharacterInputState", state)
-            if orbit:
+            if reversal:
+                if 145 <= n < reverse_frame + 67:
+                    pawn.add_movement_input(ue.Vector(1 if n < reverse_frame else -1, 0, 0), 1., True)
+                elif 431 <= n < 678:
+                    phase = n-431
+                    direction = 1 if phase < 107 or (phase-107)//36 % 2 == 1 else -1
+                    pawn.add_movement_input(ue.Vector(direction, 0, 0), 1., True)
+            elif orbit:
                 if 145 <= n < 1045:
                     angle = orbit_heading(n-145)
                     pawn.get_controller().set_control_rotation(ue.Rotator(yaw=-degrees(angle)))
@@ -205,7 +303,7 @@ def capture(ue):
                     q = transform.rotation
                     values.extend((p.x, p.y, p.z, q.x, q.y, q.z, q.w))
                 values.tofile(replay)
-            if n == (1045 if orbit else 961 if turns else 1151):
+            if n == (682 if reversal else 1045 if orbit else 961 if turns else 1151):
                 stop()
         except Exception:
             ue.log_error(traceback.format_exc())
@@ -216,6 +314,10 @@ def capture(ue):
     floor.set_actor_scale3d(ue.Vector(200, 200, 1))
     handle = ue.register_slate_post_tick_callback(tick)
     scripting.set_keep_python_script_alive(True)
+    # Change the PIE default pawn on this disposable editor process only.
+    game_mode = ue.load_class(None, "/Game/Blueprints/GM_Sandbox.GM_Sandbox_C")
+    character = ue.load_class(None, "/Game/Blueprints/SandboxCharacter_CMC.SandboxCharacter_CMC_C")
+    ue.get_default_object(game_mode).set_editor_property("DefaultPawnClass",character)
     levels.editor_request_begin_play()
 
 
@@ -223,7 +325,11 @@ if __name__ == "__main__":
     try:
         import unreal
     except ImportError:
-        if sys.argv[1:2] == ["--orbit"]:
+        if sys.argv[1:2] == ["--directions"]:
+            convert_directions(*sys.argv[2:])
+        elif sys.argv[1:2] == ["--reversal"]:
+            convert_reversal(*sys.argv[2:])
+        elif sys.argv[1:2] == ["--orbit"]:
             convert_orbit(*sys.argv[2:])
         else:
             convert(*sys.argv[1:])

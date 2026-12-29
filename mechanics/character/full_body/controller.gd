@@ -8,6 +8,10 @@ const AirLook = preload("air_look.gd")
 var air_look: AirLook
 const SLIDE_ENTRY_FADE := .105
 const SLIDE_SEATED_FRAME := 30.
+const SLIDE_RECOVERY_WINDOW := .235
+const MOVER_END_WINDOW := .75
+# BP_NotifyState_EarlyTransition on M_Relaxed_Slide_FootOut_Out_Moving_Run.
+const MOVER_RUN_SLIDE_EXIT_NOTIFY := .8524688
 const LAUNCH_FADE := .15
 const LAND_FADE := .20
 const LAND_TRANSFER_FADE := .15
@@ -16,8 +20,15 @@ const STOP_SETTLE := .20
 const SHORT_PUSH := .23
 var bank: Bank
 var motor: Resource
+var settings: Search.Settings
 var search: Search
 var player: Playback
+const Graph = preload("anim_graph.gd")
+const MoverChooser = preload("mover_chooser.gd")
+var chooser: MoverChooser
+const MoverMotor = preload("mover.gd")
+var graph_root := Graph.Root.new()
+var sparse := false
 var state := ""
 var group := ""
 var yaw := 0.
@@ -25,21 +36,20 @@ var lean := 0.
 var lean_layer: LeanProfile.Driver
 var _previous_velocity := Vector3.ZERO
 var _last_travel := Vector3.ZERO
+var _forecast: MoverMotor
+var _candidate_group := ""
 var origin := Vector3.ZERO
 var _point := Vector3.ZERO
 var _last_speed := 0.
 var _last_input := Vector3.ZERO
-var _sweep := 0.
 var _constrained := false
 var _cooldown := 0.
 var _requery := 0.
 var _hold := 0.
 var strafe_limit := 0.
+var requested_gait_speed := -1.
 var _sector := ""
 var _pan_rate := 0.
-var _was_strafing := false
-var _facing_offset := 0.
-var _offset_speed := 0.
 var _strafe_take_sector := ""
 var _gait := ""
 var _low := false
@@ -47,22 +57,26 @@ var _impact_speed := 0.
 var _off_edge := false
 var _jump_style := ""
 var landing_transfer := false
-var _takeoff := 0.
-var _stand_jump_apex := 0.
+var trajectory_floor: Callable
 var _target := 0.
 var _turn_goal := 0.
-var _steering_velocity: Dictionary[int, float] = {}
+var _mover_chooser_clip := false
+const Steering = preload("steering.gd")
+var steering := Steering.new()
 
-func _init(data: Bank, rig: Skeleton3D, dynamics: Resource):
+func _init(data: Bank, rig: Skeleton3D, dynamics: Resource, options: Search.Settings = null):
+	settings = options if options else Search.Settings.new()
 	motor = dynamics
 	bank = data
-	search = Search.new(data,motor)
-	player = Playback.new(data,rig)
+	search = Search.new(data,motor,settings)
+	player = Playback.new(data,rig,settings)
+	player.select_graph(motor is MoverMotor)
 	air_look = AirLook.new(rig)
 
-func _play(mode: String, key: String, first := 0., fade := .15, loop := false) -> void:
+func _play(mode: String, key: String, first := 0., fade := .15, loop := false, choice := {}) -> void:
 	var transfer := landing_transfer and mode in ["Start", "Pivot", "Stop", "Loop"]
 	state = mode
+	_mover_chooser_clip = false
 	# Get_MMBlendTime and the sample's FastFeet+Root weight profile.
 	# Slides use the separate explicit montage timings.
 	var profiled := mode not in ["Slide","SlideIn","Recover"]
@@ -72,21 +86,39 @@ func _play(mode: String, key: String, first := 0., fade := .15, loop := false) -
 		elif mode == "Turn":
 			fade = .16
 		elif mode != "Idle":
-			fade = LAUNCH_FADE if mode=="Launch" else (LAND_FADE if mode=="Land" else Search.GROUND_BLEND)
+			# Get_MMBlendTime uses the short blend only while rising
+			# above 100 cm/s. A falling pose reselection keeps the
+			# normal blend duration, even when it restarts the same take.
+			fade = float(player.graph.get("blend",Search.GROUND_BLEND))
+			if mode=="Launch" and search.vertical_velocity>1.:
+				fade = LAUNCH_FADE
+			elif mode=="Land":
+				fade = LAND_FADE
+	if motor is MoverMotor and player.graph.has("chooser"):
+		if not chooser: chooser = MoverChooser.new()
+		var selected: Dictionary = choice if choice else chooser.select(key,player,search)
+		if selected:
+			var row: Dictionary = selected.row
+			player.play(selected.name,selected.frame,row.fade,loop,row.profile!="",selected.bank)
+			player.current.key = selected.name.trim_prefix("M_Relaxed_") if mode in ["Launch","Land"] else key
+			player.current.quadratic = row.curve=="QuadraticInOut"
+			_mover_chooser_clip = true
+			return
 	player.play(key,first,fade,loop,profiled)
-	# A pivot continues an already moving stride. Accumulate its first
-	# interval of root movement in the same tick as the new command.
-	player.current.advance_on_entry = mode == "Pivot"
 
 func _select(mode: String, label: String, prefix: String, first := 0, last := 2147483647, fade := .15) -> void:
 	group = label
 	var keys := PackedStringArray()
-	for key in bank.groups[label]:
+	var choices := search.database(label)
+	for key in choices:
 		if key.begins_with(prefix) and (mode!="Loop" or key==prefix):
 			keys.append(key)
 	if keys.is_empty():
-		keys = bank.groups[label]
-	search.choose(keys,first,last)
+		keys = choices
+	if mode=="Start" and not landing_transfer:
+		search.choose(keys)
+	else:
+		search.choose(keys,first,last)
 	if landing_transfer and mode == "Start" and "_Reface_" in search.result and search.result.ends_with("_180"):
 		# Touchdown already supplied the initial weight shift. Enter when
 		# root rotation starts, which differs between left and right takes.
@@ -103,58 +135,16 @@ func _strafe_variants(sector: String) -> Array[String]:
 		"RL": return ["RL","RR"]
 		_: return [sector]
 
-func _strafe_choose(pace: String, action: String, sector: String, last: int) -> bool:
-	var best := INF
-	var stopping := action == "Stop"
-	var trajectory_weight := 5. if stopping else 1.
-	search.result = ""
-	search.candidates = 0
-	search.count += 1
+func _strafe_choose(pace: String, action: String, sector: String) -> bool:
+	var label := ("Crouch_Walk" if pace=="Crouch" else "Stand_"+pace)+"_"+action+"s"
+	var available := search.database(label,maxf(_last_speed,search.speeds[0].length()))
+	var keys := PackedStringArray()
 	for variant in _strafe_variants(sector):
 		for foot in ["Lfoot","Rfoot"]:
 			var key := "%s_%s_%s_%s" % [pace,action,variant,foot]
-			if not bank.features.has(key): continue
-			var rows: PackedVector3Array = bank.features[key]
-			for i in range(mini(last,bank.count(key)-18)+1):
-				var k := i*Bank.WIDTH
-				search.candidates += 1
-				# PSS_Default and PSS_Stop weight the same underlying channels
-				# differently. Mean deviations come from the dense source bank.
-				var trajectory := 23.15*(rows[k+1]-search.query[1]).slide(Vector3.UP).length_squared()
-				trajectory += 1.73*(rows[k+2]-search.query[2]).slide(Vector3.UP).length_squared()
-				trajectory += .50*(rows[k+3]-search.query[3]).slide(Vector3.UP).length_squared()
-				trajectory += 1677.8*(1.-cos(rows[k+2].y-search.query[2].y))
-				trajectory += 628.3*(1.-cos(rows[k+3].y-search.query[3].y))
-				trajectory += .19*(rows[k+16]-search.speeds[1]).slide(Vector3.UP).length_squared()
-				var present := .19*(rows[k+15]-search.speeds[0]).slide(Vector3.UP).length_squared()
-				if stopping:
-					present += 1.31*rows[k+15].normalized().distance_squared_to(search.speeds[0].normalized())
-				else:
-					trajectory += 1.97*rows[k+17].normalized().distance_squared_to(search.speeds[2].normalized())
-				var cost := trajectory_weight*trajectory+present*(10. if stopping else 1.)
-				if not search.pose.is_empty():
-					var feet := (search.pose[5]-search.pose[7])-(rows[k+5]-rows[k+7])
-					cost += 3.55*feet.length_squared()
-					for channel in [5,7]:
-						var measured := search.pose[channel+1].y
-						var sampled := search._relative_foot_speed(rows,i,channel).y
-						cost += 1.29*pow(measured-sampled,2.)
-				if cost < best:
-					best = cost
-					search.result = key
-					search.frame = i
-	search.best_cost = best
-	if stopping and not search.result.is_empty():
-		# Keep the matched support foot. Some takes contain a full stride
-		# before braking. Enter where the remaining travel over the next
-		# .35 s matches the capsule, rather than playing the approach.
-		var rows: PackedVector3Array = bank.features[search.result]
-		var distance := search.query[2].slide(Vector3.UP).length()
-		var end := bank.count(search.result)-1
-		while search.frame < end:
-			var ahead := rows[int(search.frame)*Bank.WIDTH+2].slide(Vector3.UP).length()
-			if ahead <= distance or ahead < .01: break
-			search.frame += 1
+			if key in available: keys.append(key)
+	if keys.is_empty(): return false
+	search.choose(keys)
 	return not search.result.is_empty()
 
 # Eight authored approach directions from the CMC strafe database. Keep
@@ -164,13 +154,15 @@ func _strafe(speed: float, goal: Vector3, low: bool) -> bool:
 		_sector = ""
 		_strafe_take_sector = ""
 		return false
-	var pace := "Crouch" if low else ("Run" if strafe_limit>motor.walk else "Walk")
+	var pace := "Crouch" if low else ("Sprint" if is_equal_approx(strafe_limit,motor.sprint) else ("Run" if strafe_limit>motor.walk else "Walk"))
 	var label := "Crouch_Walk" if low else "Stand_"+pace
 	var clip := player.current
 	if goal.is_zero_approx():
 		if _sector.is_empty(): return false
 		if state=="Stop" and clip.age<_hold and absf(angle_difference(yaw,_target))<TURN_TRIGGER: return true
-		if state!="Stop" and maxf(speed,_last_speed)>.1 and _strafe_choose(_gait,"Stop",_sector,12):
+		if state != "Stop" and not low and motor is MoverMotor and speed > .42 and _mover_stop(speed):
+			return true
+		if state!="Stop" and maxf(speed,_last_speed)>.1 and _strafe_choose(_gait,"Stop",_sector):
 			group = ("Crouch_Walk" if _gait=="Crouch" else "Stand_"+_gait)+"_Stops"
 			_play("Stop",search.result,search.frame)
 			_hold = speed/motor.braking + STOP_SETTLE
@@ -187,17 +179,20 @@ func _strafe(speed: float, goal: Vector3, low: bool) -> bool:
 		if state == "Pivot" or (turning and (_sector == "F" or state in ["Idle","Turn","Stance"])):
 			_sector = "F"
 			return false
-	var starting := state in ["","Idle","Stance","Turn"] or (state=="Stop" and speed<.65)
+	var starting := state in ["","Idle","Stance","Turn"] or (state=="Stop" and speed<.65) or (pace=="Sprint" and _gait!=pace)
 	var changed := _gait!=pace or _sector!=sector
 	_low = low
 	_gait = pace
 	_sector = sector
-	if starting and _strafe_choose(pace,"Start",sector,5):
+	if starting and _strafe_choose(pace,"Start",sector):
 		_strafe_take_sector = search.result.get_slice("_",2)
 		group = label+"_Starts"
 		_play("Start",search.result,search.frame)
 		return true
-	if not changed and (state=="Loop" or (state=="Start" and clip.frame<clip.end-5)):
+	# Leave a complete ground blend before the recorded approach runs out.
+	if not changed and (state=="Loop" or (state=="Start" and clip.frame<clip.end-Search.GROUND_BLEND*Bank.FPS)):
+		if state=="Start" and not motor is MoverMotor and not search.starting:
+			_candidate_group = label+"_Loops"
 		return true
 	var variants: Array[String]
 	if changed or _strafe_take_sector.is_empty():
@@ -205,9 +200,10 @@ func _strafe(speed: float, goal: Vector3, low: bool) -> bool:
 	else:
 		variants.append(_strafe_take_sector)
 	var loops := PackedStringArray()
+	var available := search.database(label+"_Loops")
 	for variant in variants:
 		var key := pace+"_Loop_"+variant
-		if bank.features.has(key): loops.append(key)
+		if key in available: loops.append(key)
 	if loops.is_empty(): return false
 	group = label+"_Loops"
 	search.choose(loops)
@@ -217,12 +213,54 @@ func _strafe(speed: float, goal: Vector3, low: bool) -> bool:
 
 func _idle(low: bool, fade := Search.GROUND_BLEND) -> void:
 	group = "Crouch_Idles" if low else "Stand_Idles"
-	_play("Idle","Crouch_Idle_Loop" if low else "Stand_Idle_Loop",0.,fade,true)
+	var key := "Crouch_Idle_Loop" if low else "Stand_Idle_Loop"
+	var frame := 0
+	if key in search.database(group) and not search.pose.is_empty():
+		search.choose([key])
+		frame = search.frame
+	_play("Idle",key,frame,fade,true)
+	if motor is MoverMotor and fade < Search.GROUND_BLEND:
+		# The chooser supplies the normal idle blend. A released tap already
+		# requested a short blend so the outgoing start does not keep stepping.
+		player.current.fade = minf(player.current.fade, fade)
+
+func _mover_facing_delta(pivot := false) -> float:
+	var visible := 0.
+	var predicted_turn := 0.
+	var heading := 0.
+	for time in [0., .25, .75, 1.5]:
+		var facing: Vector3 = motor.trajectory.sample(time).basis * Vector3.RIGHT
+		var next := atan2(-facing.x, -facing.z)
+		if time == 0.:
+			visible = angle_difference(yaw, next)
+		else:
+			predicted_turn += angle_difference(heading, next)
+		heading = next
+	var facing_delta := visible + predicted_turn
+	# The simulated capsule has committed to a side when the visual root
+	# and destination are almost antiparallel. Preserve that trajectory arc.
+	if pivot and absf(predicted_turn) >= deg_to_rad(135.) and absf(facing_delta) >= deg_to_rad(135.):
+		facing_delta = absf(facing_delta) * signf(predicted_turn)
+	return facing_delta
+
+func _mover_stop(speed: float) -> bool:
+	if not chooser or not motor.trajectory.available():
+		return false
+	var selection := chooser.select_stop(speed, _sector, _mover_facing_delta(), player, search)
+	if selection.is_empty():
+		return false
+	var key: String = selection.name.trim_prefix("M_Relaxed_")
+	group = "Stand_" + key.get_slice("_", 0) + "_Stops"
+	_play("Stop", key, 0., Search.GROUND_BLEND, false, selection)
+	_hold = maxf(player.current.fade, (player.current.end - 6 - player.current.frame) / Bank.FPS)
+	_low = false
+	return true
 
 func _ground(speed: float, goal: Vector3, low: bool, recovery_support := -1) -> void:
 	var moving := goal.length_squared()>.01
 	var error := angle_difference(yaw,_target)
-	var pace := "Crouch" if low else ("Sprint" if goal.length()>motor.run+.1 else ("Run" if goal.length()>motor.walk+.1 else "Walk"))
+	var gait_speed := requested_gait_speed if motor is MoverMotor and requested_gait_speed > 0. else goal.length()
+	var pace := "Crouch" if low else ("Sprint" if gait_speed>motor.run+.1 else ("Run" if gait_speed>motor.walk+.1 else "Walk"))
 	var label := "Crouch_Walk" if low else "Stand_"+pace
 	var clip := player.current
 	var age := clip.age if clip else 0.
@@ -235,22 +273,16 @@ func _ground(speed: float, goal: Vector3, low: bool, recovery_support := -1) -> 
 			return
 		if state=="Stop" and age < _hold and not changed and (speed>.1 or absf(error)<TURN_TRIGGER): return
 		if state=="Turn" and age < _hold and not changed:
-			if strafe_limit>0.:
-				# Follow the camera during the recorded step, within the clip's
-				# steering range. A wider pan needs another supporting foot.
-				var arc := clip.rows[clip.end*Bank.WIDTH].x - clip.rows[0].x
-				var progress := clip.yaw - clip.rows[0].x
-				var demand := clampf((progress + error)/arc,.5,1.5)
-				_turn_goal = yaw + arc*demand - progress
 			return
 		if state=="Stance" and clip.frame < clip.end-6 and not changed:
 			if age < Search.GROUND_BLEND or absf(error)<TURN_TRIGGER: return
 		if state not in ["Stop","Turn","Stance","Idle",""] and maxf(speed,_last_speed)>.42:
+			if not low and motor is MoverMotor and _mover_stop(speed):
+				return
 			var gait := "Crouch_Walk" if low or _gait=="Crouch" else ("Stand_Sprint" if _last_speed>5.5 else ("Stand_Run" if _last_speed>3.7 else "Stand_Walk"))
 			group = gait + "_Stops"
 			var stop := ("Crouch" if gait == "Crouch_Walk" else gait.trim_prefix("Stand_")) + "_Stop_F_"
-			var fade := LAND_TRANSFER_FADE if landing_transfer else Search.GROUND_BLEND
-			if search.choose_maneuver(bank.groups[group], stop, false, player.layers, fade):
+			if search.choose_stop(search.database(group,maxf(speed,_last_speed)), stop):
 				_play("Stop", search.result, search.frame, Search.GROUND_BLEND)
 			else:
 				_select("Stop", group, stop)
@@ -267,7 +299,7 @@ func _ground(speed: float, goal: Vector3, low: bool, recovery_support := -1) -> 
 			var expected := minf(PI,absf(error)+clampf(signf(error)*_pan_rate*.18,0.,PI*.33))
 			var best := INF
 			var key := ""
-			for candidate in bank.groups[turn]:
+			for candidate in search.database(turn):
 				if not candidate.ends_with(side): continue
 				var rows: PackedVector3Array = bank.features[candidate]
 				var arc := rows[(bank.count(candidate)-1)*Bank.WIDTH].x-rows[0].x
@@ -295,55 +327,42 @@ func _ground(speed: float, goal: Vector3, low: bool, recovery_support := -1) -> 
 		if continuing and not redirect and not changed and age < .52:
 			return
 		landing_start = speed <= 1.1 or (stationary and speed < motor.walk) or (not redirect and speed < goal.length() * .65)
-	# Revisit the pivot database if an ongoing corner becomes a reversal.
-	var arc := search.trajectory_turn
-	var extending := state == "Pivot" and age < Search.GROUND_BLEND and "_090_" in clip.key \
-			and absf(arc) > .75 * PI and absf(angle_difference(_turn_goal, _target)) >= .8
-	if state=="Pivot" and age < _hold and not changed and _gait==pace and not extending:
-		if absf(angle_difference(_turn_goal, _target)) < .8:
+	# Get_TrajectoryTurnAngle compares desired acceleration to velocity.
+	# Let the database compare both feet, both sides and every turn size.
+	var local_goal := goal.rotated(Vector3.UP,-yaw)
+	var course := search.speeds[0].signed_angle_to(local_goal,Vector3.UP)
+	var pivoting := absf(course) >= deg_to_rad(30. if strafe_limit>0. else 45.)
+	if state=="Pivot" and _gait==pace and not changed and clip.frame < clip.end-1:
+		if not motor is MoverMotor and not landing_transfer:
+			# Outside IsPivoting the playing asset still has a continuing
+			# cost, but alternatives must come from the loop database.
+			if not pivoting: _candidate_group = label+"_Loops"
 			return
-		# Let the current support finish the blend while a new turn is
-		# pending. Selecting a loop here inserts a third, mismatched phase.
-		if _cooldown > 0. and absf(error) > 1.07:
-			return
-	# Don't replace the ongoing reorientation with a second turn merely
-	# because the capsule has reached pivot speed during the first step.
-	var refacing := landing_transfer and state == "Start" and "_Reface_" in clip.key and absf(angle_difference(_turn_goal,_target)) < .8
-	if absf(error)>1.07 and not refacing and (_cooldown<=0. or extending) and speed>1.1 and _last_speed>1.1 and state not in ["Idle","Turn","Stance"]:
-		# During a plant the mesh can still be turning toward the old
-		# input. The change of requested course measures the interruption.
-		var command_turn := angle_difference(_turn_goal, _target) if state == "Pivot" else error
-		var turn_size := maxf(absf(command_turn), absf(error))
-		var angle := "090"
-		if extending or turn_size > 2.48 or (pace == "Walk" and turn_size > 1.96):
-			angle = "180"
-		elif pace in ["Run", "Crouch"] and turn_size > 1.96:
-			angle = "135"
+		if absf(angle_difference(_turn_goal,_target))<.8: return
+	if pivoting and speed>.001 and state not in ["Idle","Turn","Stance"]:
 		var db := label + "_Pivots"
-		var fade := LAND_TRANSFER_FADE if landing_transfer else Search.GROUND_BLEND
-		var reversal := angle == "180" and absf(error) > 2.91
-		var local_goal := goal.rotated(Vector3.UP, -yaw)
-		var velocity_turn := search.speeds[0].signed_angle_to(local_goal, Vector3.UP)
-		# When a new command interrupts a reversal, body and course can
-		# be on opposite sides of the wrap at PI. Resolve small angles
-		# from consistent travel. A head-on turn can use either foot.
-		var chaining := state == "Pivot" and "_180_" in clip.key
-		var resolved := absf(velocity_turn) < PI - deg_to_rad(1.)
-		if chaining and reversal and not resolved:
-			resolved = search.has_lateral_travel(local_goal.normalized())
-		var travel_side := reversal and absf(velocity_turn) > 2.91 and resolved
-		var signed_turn := velocity_turn if travel_side else error
-		var prefix := pace + "_Turn_" + ("L_" if signed_turn > 0. else "R_") + angle
-		var both := reversal and not travel_side
-		if search.choose_maneuver(bank.groups[db], prefix, both, player.layers, fade, chaining, landing_transfer):
-			group = db
-			_play("Pivot", search.result, search.frame, fade)
-			var turn := player.current
-			_turn_goal = _target
-			_hold = maxf(.28,(turn.end-10.-turn.frame)/Bank.FPS)
-			_cooldown = .23
-			_gait = pace
-			return
+		if motor is MoverMotor and chooser and motor.trajectory.available():
+			var selection := chooser.select_pivot(pace, _mover_facing_delta(true), player, search)
+			if selection:
+				group = db
+				var source: String = selection.name.trim_prefix("M_Relaxed_")
+				var key := source
+				var angle := source.get_slice("_", 2)
+				if angle.is_valid_int():
+					key = "%s_Turn_%s_%s_%s" % [pace, source.get_slice("_", 3), angle, source.get_slice("_", 4)]
+				_play("Pivot", key, 0., Search.GROUND_BLEND, false, selection)
+				_turn_goal = _target
+				_gait = pace
+				return
+		var keys := search.database(db)
+		if not keys.is_empty():
+			search.choose(keys)
+			if not search.result.is_empty():
+				group = db
+				_play("Pivot",search.result,search.frame,Search.GROUND_BLEND)
+				_turn_goal = _target
+				_gait = pace
+				return
 	if landing_start or state in ["","Idle","Turn","Stance"] or (state=="Stop" and speed<.65):
 		_gait = pace
 		var start := pace+"_Start_F_"
@@ -366,8 +385,9 @@ func _ground(speed: float, goal: Vector3, low: bool, recovery_support := -1) -> 
 	if state in ["Loop","Start","Accelerate","Decelerate","Pivot"] and _gait!=pace and not changed and _gait not in ["","Crouch"] and not low:
 		var destination := label + "_Loops"
 		var transitions := PackedStringArray()
-		for key in bank.groups[destination]:
-			if key.begins_with("Transition_") and "_to_" + pace + "_" in key:
+		var prefix := "Transition_" + _gait + "_" if motor is MoverMotor else "Transition_"
+		for key in search.database(destination):
+			if key.begins_with(prefix) and "_to_" + pace + "_" in key:
 				transitions.append(key)
 		if not transitions.is_empty():
 			group = destination
@@ -375,7 +395,11 @@ func _ground(speed: float, goal: Vector3, low: bool, recovery_support := -1) -> 
 			_play("Accelerate" if goal.length() > speed else "Decelerate", search.result, search.frame, .2)
 			_gait = pace
 			return
-	if state in ["Start","Accelerate","Decelerate"] and _gait==pace and clip.frame<clip.end-5:
+	# State_Controller transition 18 reads GetCurrentAssetTimeRemaining.
+	var exit_frames := MOVER_END_WINDOW*Bank.FPS if motor is MoverMotor else 5.
+	if state in ["Start","Accelerate","Decelerate"] and _gait==pace and clip.frame<clip.end-exit_frames:
+		if state=="Start" and not motor is MoverMotor and not search.starting:
+			_candidate_group = label+"_Loops"
 		return
 	_gait = pace
 	var loop_group := label + "_Loops"
@@ -390,153 +414,145 @@ func _ground(speed: float, goal: Vector3, low: bool, recovery_support := -1) -> 
 	var straighten := straight and clip != null and clip.key != straight_clip
 	if entering or (age > .30 and _requery <= 0. and (straighten or clip.frame < clip.end - 21)):
 		var loops := PackedStringArray()
-		for key in bank.groups[loop_group]:
+		for key in search.database(loop_group):
 			if key.begins_with(prefix) and (not straight or key == straight_clip):
 				loops.append(key)
-		_requery = .10
+		_requery = .20 if sparse else .10
 		if entering or straighten:
 			group = loop_group
-			search.choose(loops,0,2147483647,17,recovery_support)
+			search.choose(loops,0,2147483647,17,recovery_support,false,state in ["Recover","RecoverGrounded"])
 			_play("Loop", search.result, search.frame, .2, true)
-		elif search.improve(clip.key, int(clip.frame), loops):
+		elif not motor is MoverMotor and search.improve(clip.key, int(clip.frame), loops):
 			_play("Loop", search.result, search.frame, .2, true)
 
 func _jump_gait(speed: float) -> String:
 	return "Stand" if speed<.6 else ("Sprint" if speed>5.5 else ("Run" if speed>3.7 else "Walk"))
 
-func _air(phase: float, speed: float, descending: float) -> float:
-	if state not in ["Launch","Land"] or (state=="Land" and phase<1.5):
-		_impact_speed = 0.
-		_off_edge = phase >= 1.5
-		if _off_edge:
-			_jump_style = "Run" if speed > motor.walk else "Walk"
-			var prefix := "Jump_F_Off_"+_jump_style+"_"
-			search.choose([prefix+"Lfoot",prefix+"Rfoot"],0,4)
-			group = "Jumps"
-			_play("Launch",search.result,search.frame,.15)
-			var clip := player.current
-			while clip.frame < clip.end-1 and clip.rows[int(clip.frame)*Bank.WIDTH].z >= -.001:
-				clip.frame += 1.
-			return clip.frame
-		_jump_style = _jump_gait(speed)
-		var base := "Jump_F_Start_"+_jump_style+"_"
-		if _jump_style == "Stand":
-			if search.pose.is_empty():
-				search.choose([base+"Lfoot",base+"Rfoot"],0,4)
-			else:
-				search.choose([base+("Rfoot" if search.pose[7].z<search.pose[5].z else "Lfoot")],0,4)
-		else:
-			search.choose_jump([base+"Lfoot",base+"Rfoot"],player.layers,LAUNCH_FADE,false)
-		group = "Jumps_Far" if _jump_style=="Sprint" else "Jumps"
-		_play("Launch",search.result,search.frame,LAUNCH_FADE)
-		if _jump_style=="Stand":
-			_stand_jump_apex = _jump_apex_frame(player.current)
-		else:
-			_takeoff = search.frame - .5
-	_impact_speed = maxf(_impact_speed,descending)
-	# In the sample, Land begins on the first grounded tick. The beginning
-	# of a landing take contains an unrelated fall, not the end of this jump.
+func _cmc_air(phase: float, speed: float, descending: float) -> float:
 	if phase < 2.:
-		var current := player.current
-		if not current.cyclic and current.frame >= current.end-1.:
-			_play("Launch","Jump_Loop_Fall",0.,LAUNCH_FADE,true)
-		if _off_edge or player.current.cyclic:
-			return -1.
-		var flight: float = 2.*motor.jump_speed/motor.gravity
-		if _jump_style=="Stand":
-			# Align the recorded root apex to the ballistic apex. The jump
-			# trajectory in Pose Search reaches its minimum play rate on descent.
-			var from_apex := (phase-1.5)*flight
-			var clip := player.current
-			clip.rate = .85 if from_apex>0. else 1.
-			return clampf(_stand_jump_apex+from_apex*clip.rate*Bank.FPS,0.,clip.end)
-		return maxf(current.frame,_takeoff+maxf(0.,phase-1.)*flight*Bank.FPS)
-	if state!="Land":
+		if state != "Launch":
+			_jump_style = _jump_gait(speed)
+			_off_edge = phase >= 1.5
+			group = search.choose_cmc_jump(speed)
+			_play("Launch",search.result,search.frame,LAUNCH_FADE,search.result=="Jump_Loop_Fall")
+		_impact_speed = descending
+	elif state != "Land":
 		var gait := _jump_gait(speed)
-		var intensity := "Heavy" if _impact_speed >= 7. else "Light"
+		var intensity := "Heavy" if maxf(_impact_speed,descending)>=7. else "Light"
 		group = "Stand_"+("Idle" if gait=="Stand" else gait)+"_Lands_"+intensity
-		var prefix := "Jump_F_Land_"+gait+"_"+intensity+"_"
-		search.choose_jump([prefix+"Lfoot",prefix+"Rfoot"],player.layers,LAND_FADE,true)
-		_play("Land",search.result,search.frame-.5,LAND_FADE)
+		search.choose(search.database(group,speed))
+		_play("Land",search.result,search.frame,LAND_FADE)
 	return -1.
 
-func _jump_apex_frame(clip: Playback.Sample) -> float:
-	var i := 1
-	while i<clip.end and clip.rows[i*Bank.WIDTH].z<.025:
-		i += 1
-	while i<clip.end and clip.rows[(i+1)*Bank.WIDTH].z>clip.rows[i*Bank.WIDTH].z:
-		i += 1
-	if i>=clip.end:
-		return float(i)
-	var before := clip.rows[(i-1)*Bank.WIDTH].z
-	var top := clip.rows[i*Bank.WIDTH].z
-	var after := clip.rows[(i+1)*Bank.WIDTH].z
-	var curvature := before-2.*top+after
-	return i+.5*(before-after)/curvature if curvature<-.00001 else float(i)
+func _mover_jump_direction(speed: float) -> String:
+	if speed<=.1 or strafe_limit<=0.:
+		return "F"
+	var travel := Vector3.FORWARD.signed_angle_to(search.speeds[0],Vector3.UP)
+	var sector := posmod(roundi(travel/(PI*.5)),4)
+	return ["F","LL","B","RL"][sector]
+
+func _mover_air(phase: float, speed: float, descending: float) -> float:
+	var gait := "Stand" if speed<=.1 else ("Walk" if speed<=2. else ("Run" if speed<=4. else "Sprint"))
+	var direction := _mover_jump_direction(speed)
+	if phase < 2.:
+		if state != "Launch":
+			if speed <= 1.: gait = "Stand"
+			_impact_speed = 0.
+			_jump_style = gait
+			_off_edge = search.vertical_velocity <= .1
+			group = "Jumps"
+			var key := "Jump_Loop_Fall"
+			if gait != "Stand" or not _off_edge:
+				if direction == "F":
+					var mode := "Off_" if _off_edge else "Start_"
+					var take := "Run" if _off_edge and gait=="Sprint" else gait
+					key = "Jump_F_"+mode+take+"_Lfoot"
+				else:
+					var authored := "LR" if direction=="LL" else direction
+					var side := "Rfoot" if authored in ["B","RL"] and _off_edge else "Lfoot"
+					key = "Jump_"+authored+("_Off_" if _off_edge else "_Start_")+side
+			_play("Launch",key,0.,LAUNCH_FADE,key=="Jump_Loop_Fall")
+		elif not player.current.cyclic and player.current.age > 0. \
+				and player.current.end - player.current.frame <= .75 * Bank.FPS:
+			_play("Launch","Jump_Loop_Fall",0.,LAUNCH_FADE,true)
+		if descending > 0.: _impact_speed = descending
+	elif state != "Land":
+		var intensity := "Heavy" if _impact_speed >= 5. else "Light"
+		if direction != "F" and gait=="Sprint": gait = "Run"
+		group = "Stand_"+("Idle" if gait=="Stand" else gait)+"_Lands_"+intensity
+		var key := "Jump_"+direction+"_Land_"+gait+"_"+intensity
+		if direction=="F" or gait=="Stand": key += "_Lfoot"
+		_play("Land",key,0.,LAND_FADE)
+	return -1.
+
+func _air(phase: float, speed: float, descending: float) -> float:
+	return _mover_air(phase,speed,descending) if motor is MoverMotor and player.graph.has("chooser") else _cmc_air(phase,speed,descending)
+
+func _mover_slide(active: bool, low: bool, goal: Vector3, started := false) -> void:
+	group = "Slide_FootOut"
+	if not active:
+		var exit := "Idle_" + ("Crouch" if low else "Stand")
+		if not goal.is_zero_approx():
+			exit = "Moving_" + ("Crouch" if low else ("Run" if goal.length() > motor.walk + .1 else "Walk"))
+		_low = low
+		_play("Recover", group + "_Out_" + exit)
+		_turn_goal = _target
+	elif started or state not in ["SlideIn", "Slide"]:
+		_play("SlideIn", group + "_Into_Rfoot")
+	elif state == "SlideIn" and player.current.end - player.current.frame <= MOVER_END_WINDOW * Bank.FPS:
+		# The chooser's Slide Loops table has a sequence but no output struct.
+		var key := group + "_Loop"
+		var source := "M_Relaxed_" + key
+		if chooser.library.features.has(source):
+			state = "Slide"
+			player.play(source, 0., 0., true, false, chooser.library)
+			player.current.key = key
+
+func _mover_recover(speed: float, goal: Vector3, low: bool) -> void:
+	var clip := player.current
+	var moving := not goal.is_zero_approx()
+	var moving_exit := "_Out_Moving_" in clip.key
+	var reorient := moving and absf(angle_difference(_turn_goal, _target)) >= TURN_TRIGGER
+	var setup_changed := low != _low or moving != moving_exit or reorient
+	var clip_finishing := clip.end - clip.frame <= MOVER_END_WINDOW * Bank.FPS
+	var gait_speed := requested_gait_speed if requested_gait_speed > 0. else goal.length()
+	var notify_retransition: bool = clip.key == "Slide_FootOut_Out_Moving_Run" and moving \
+			and not is_equal_approx(gait_speed, motor.run) and clip.frame >= MOVER_RUN_SLIDE_EXIT_NOTIFY * Bank.FPS
+	if setup_changed or clip_finishing or notify_retransition:
+		_ground(speed, goal, low)
+	else:
+		state = "RecoverGrounded"
 
 func _slide(dt: float, remaining: float, low: bool, moving: bool, started := false) -> void:
 	group = "Slide_FootOut"
 	# Both entry clips reach the seated pose for the loop at native speed.
 	if not started and remaining > 0. and state == "SlideIn" and player.current.frame < SLIDE_SEATED_FRAME:
 		return
-	if remaining < .235:
+	if remaining < SLIDE_RECOVERY_WINDOW:
 		if state not in ["Recover", "RecoverGrounded"]:
 			var exit := ("Moving_" if moving else "Idle_")+("Crouch" if low else ("Walk" if moving else "Stand"))
 			_low = low
 			_play("Recover",group+"_Out_"+exit,0.,.09)
 		return
 	if started or state not in ["SlideIn","Slide","Recover","RecoverGrounded"]:
-		search.choose_slide([group+"_Into_Lfoot",group+"_Into_Rfoot"],player.layers,SLIDE_ENTRY_FADE)
+		# A slide entry plays at the authored rate. If the motion is
+		# long enough to reach the seated pose, rank only takes that
+		# can reach it before the physical recovery window starts.
+		var available := maxf(0.,remaining-SLIDE_RECOVERY_WINDOW-dt)
+		var first := ceili(SLIDE_SEATED_FRAME-available*Bank.FPS)
+		search.choose_slide([group+"_Into_Lfoot",group+"_Into_Rfoot"],player.layers,SLIDE_ENTRY_FADE,first)
 		_play("SlideIn",search.result,search.frame,SLIDE_ENTRY_FADE)
 		search.adjust_slide_entry_fade(player,remaining,dt)
 		return
 	if state != "Slide":
 		_play("Slide",group+"_Loop",0.,.12,true)
 
-func _steer(dt: float, heading: float, enabled: bool) -> float:
-	if not enabled:
-		_steering_velocity.clear()
-		return player.rotation_delta
-	var states: Dictionary[int, float] = {}
-	var step := 0.
-	for i in player.layers.size():
-		var sample := player.layers[i]
-		var weight := 1. if i == 0 else sample.weight_at(sample.age,&"root")
-		var turn := sample.turn
-		# Source clips steer their own root motion before their blend weights
-		# are applied. Keep the angular velocity local to a live sample.
-		var in_place := sample.key.begins_with("Stand_Turn_") or sample.key.begins_with("Crouch_Idle_Turn_")
-		if sample.delta.length_squared() > .01 * dt * dt or in_place:
-			var horizon := 3. if in_place else 2.
-			var cursor := sample.frame + horizon * Bank.FPS
-			var cycles := floori(cursor / sample.end) if sample.cyclic else 0
-			cursor = minf(cursor - cycles * sample.end,sample.end)
-			var before := floori(cursor) * Bank.WIDTH
-			var after := mini(before + Bank.WIDTH,sample.end * Bank.WIDTH)
-			var predicted := lerpf(sample.rows[before].x,sample.rows[after].x,fposmod(cursor,1.)) - sample.yaw
-			predicted += cycles * (sample.rows[sample.end * Bank.WIDTH].x - sample.rows[0].x)
-			var error := angle_difference(yaw,heading)
-			if absf(predicted) > deg_to_rad(1.):
-				var need := predicted + angle_difference(predicted,error)
-				var scale := clampf(need / predicted,.5,1.5)
-				turn *= scale
-				error = angle_difference(predicted * scale,error)
-			var key := sample.get_instance_id()
-			var velocity: float = _steering_velocity.get(key,0.)
-			var strength := 2. * log(2.) / (.20 if in_place else .40)
-			var impulse := velocity - strength * error
-			var decay := exp(-strength * dt)
-			states[key] = (velocity - strength * impulse * dt) * decay
-			turn += error + (-error + impulse * dt) * decay
-		step = lerpf(step,turn,weight)
-	_steering_velocity = states
-	return step
-
 # Return to Pose Search from an externally driven action. Keep its outgoing
-# pose for blending, discard trajectory samples recorded before the obstacle.
-func resume_motion(point: Vector3, velocity: Vector3) -> void:
+# pose for blending and the root history when traversal drove each sample.
+func resume_motion(point: Vector3, velocity: Vector3, keep_history := false) -> void:
 	_reset_stride()
 	_point = point
+	graph_root.reset(point,yaw)
 	origin = point
 	_target = yaw
 	_turn_goal = yaw
@@ -547,78 +563,31 @@ func resume_motion(point: Vector3, velocity: Vector3) -> void:
 	_cooldown = 0.
 	_requery = 0.
 	_hold = 0.
-	_steering_velocity.clear()
+	steering.reset()
 	air_look.reset()
 	if lean_layer: lean_layer.reset()
 	lean = 0.
-	search = Search.new(bank,motor)
-	search.pose = player.pose
+	var previous_trajectory := search._cmc
+	search = Search.new(bank,motor,settings)
+	if keep_history:
+		search._cmc = previous_trajectory
+	search.pose = player.pose.duplicate()
 	landing_transfer = false
 	_low = false
 	_jump_style = ""
 	_impact_speed = 0.
 	_off_edge = false
-	_takeoff = 0.
-	_stand_jump_apex = 0.
 	state = "Traversal" if _last_speed >= motor.run-.01 else "Idle"
 
-# Switching between camera-facing and travel-facing changes the desired
-# visual heading even on a perfectly straight path. Carry only that offset
-# through the pose blend, leaving the motor and camera response untouched.
-func _advance_facing_offset(dt: float, velocity: Vector3, goal: Vector3) -> float:
-	var strafing := strafe_limit > 0.
-	var switched := strafing != _was_strafing
-	_was_strafing = strafing
-	if state not in ["Start","Loop","Accelerate","Decelerate"] or _constrained or goal.is_zero_approx() or "_Reface_" in player.current.key:
-		_facing_offset = 0.
-		_offset_speed = 0.
-		return 0.
-	if switched and _last_speed > .6 and velocity.dot(goal) > 0.:
-		var offset := angle_difference(_target,yaw)
-		if absf(offset) < PI*.5:
-			_facing_offset = offset
-	if _facing_offset == 0. and _offset_speed == 0.: return 0.
-	var previous := _facing_offset
-	# Critically damped decay. Preserve angular velocity if Shift reverses
-	# the transition before the incoming gait has taken full weight.
-	var duration := Playback.Sample.bone_duration(Search.GROUND_BLEND,&"foot_l")
-	var rate := 5. / duration
-	var slope := _offset_speed + rate*_facing_offset
-	var decay := exp(-rate*dt)
-	_facing_offset = (_facing_offset + slope*dt)*decay
-	_offset_speed = (_offset_speed - rate*slope*dt)*decay
-	if absf(_facing_offset) < .001 and absf(_offset_speed) < .02:
-		_facing_offset = 0.
-		_offset_speed = 0.
-	return previous
-
 func _reset_stride() -> void:
-	_facing_offset = 0.
-	_offset_speed = 0.
-	_was_strafing = strafe_limit > 0.
 	_last_input = Vector3.ZERO
-	_sweep = 0.
 	_constrained = false
 
-# A wall can remove nearly all of the requested motion. A sustained tight
-# circle can do the same, even without contact. In both cases forecasting
-# full acceleration along the current input would select a sprint in place.
-func _match_travel(dt: float, velocity: Vector3, goal: Vector3, wall: bool) -> bool:
-	var turn := _last_input.signed_angle_to(goal,Vector3.UP)
+# Only a physical obstruction constrains movement. A rotating camera
+# can reduce capsule speed while the trajectory is still a sprint.
+func _match_travel(velocity: Vector3, goal: Vector3, wall: bool) -> bool:
 	_last_input = goal
-	if goal.is_zero_approx() or absf(turn)<.6*dt or absf(turn)>.5 or turn*_sweep<0.:
-		_sweep = 0.
-	else:
-		_sweep += turn
-	if goal.is_zero_approx(): return false
-	var speed := velocity.length()
-	if wall and speed < goal.length()*.9: return true
-	# Allow a single pivot to brake and push off on its recorded timeline.
-	var arc := TAU if state=="Pivot" else PI
-	if absf(_sweep)>arc+.001 and speed<goal.length()*.5: return true
-	# On leaving a constraint, keep following the measured acceleration
-	# until the normal gait's play-rate range can represent the speed.
-	return _constrained and speed<goal.length()*.85 and velocity.dot(goal)>0.
+	return wall and not goal.is_zero_approx() and velocity.length() < goal.length()
 
 func _travel_loop(speed: float, low: bool) -> void:
 	var pace := "Walk"
@@ -637,13 +606,29 @@ func _travel_loop(speed: float, low: bool) -> void:
 	search.choose([key])
 	_play("Loop",key,search.frame,.15,true)
 
+# Sample the same angular spring at 0 and +0.1s, without advancing the
+# live mover. Get_StrafeWarpDirection uses this interval in degrees/s.
+func _warp_direction(facing: float, speed: float, airborne: bool, slide: bool) -> Vector3:
+	if not motor is MoverMotor: return _last_travel
+	if not _forecast: _forecast = MoverMotor.new()
+	_forecast.run = motor.run
+	_forecast.sprint = motor.sprint
+	_forecast._yaw_rate = motor._yaw_rate
+	var future := facing
+	for step in 6:
+		future = _forecast.advance_facing(future,_target,speed,1./60.,not _last_input.is_zero_approx(),airborne,slide,_pan_rate)
+	var rate := rad_to_deg(angle_difference(facing,future))/.1
+	if chooser: chooser.angular_speed = rate
+	return Playback.strafe_warp_direction(_last_travel,search.near_velocity,rate)
+
 func update(dt: float, point: Vector3, facing: float, velocity: Vector3, goal: Vector3,
-		low: bool, jump_phase: float, slide_age: float, remaining: float, idle_turn := 0., wall := false, descending := 0.) -> void:
+		low: bool, jump_phase: float, slide_age: float, remaining: float, idle_turn := 0., wall := false, descending := 0., vertical := NAN, view_rate := 0.) -> void:
 	var speed := velocity.length()
 	if state=="" or _point.distance_squared_to(point)>1.:
 		_reset_stride()
 		air_look.reset()
 		yaw = facing
+		graph_root.reset(point,facing)
 		lean = 0.
 		if lean_layer:
 			lean_layer.reset()
@@ -651,9 +636,10 @@ func update(dt: float, point: Vector3, facing: float, velocity: Vector3, goal: V
 		_last_travel = velocity
 		origin = point
 		_last_speed = speed
-		search = Search.new(bank,motor)
+		search = Search.new(bank,motor,settings)
 		player.layers.clear()
-		_steering_velocity.clear()
+		player.reset_events()
+		steering.reset()
 		player.current = null
 		state = ""
 		_cooldown = 0.
@@ -667,7 +653,7 @@ func update(dt: float, point: Vector3, facing: float, velocity: Vector3, goal: V
 	if jump_phase>=0. or remaining>0. or state in ["Slide","SlideIn","Recover","RecoverGrounded"]:
 		_reset_stride()
 	else:
-		_constrained = _match_travel(dt,velocity,goal,wall)
+		_constrained = _match_travel(velocity,goal,wall)
 		if _constrained:
 			goal = velocity if speed>.16 else Vector3.ZERO
 	var previous_target := _target
@@ -678,22 +664,45 @@ func update(dt: float, point: Vector3, facing: float, velocity: Vector3, goal: V
 	_cooldown -= dt
 	_requery -= dt
 	var strafe_ground := strafe_limit>0. and jump_phase<0. and remaining<=0. and state not in ["Slide","SlideIn","Recover","RecoverGrounded"]
-	search.predict(dt,point,yaw,velocity,goal,_target,strafe_limit if strafe_ground else 0.)
+	search.sparse = sparse
+	# PoseHistoryCollector is downstream of FootPlacement and LegIK.
+	# Capture the completed previous pose before evaluating new clips.
+	if search.pose.size() >= 10 and player._feet.size()==2:
+		search.pose[5] = player._game_point(player._feet[0])
+		search.pose[7] = player._game_point(player._feet[1])
+		if player._pelvis >= 0: search.pose[9] = player._game_point(player._pelvis)
+	if player._pelvis >= 0:
+		var pelvis := player.rig.get_bone_global_pose(player.slots[player._pelvis])
+		search.pelvis_across = (pelvis.basis*Vector3.RIGHT).rotated(Vector3.UP,PI)
+		search.pelvis_axis = (pelvis.basis*Vector3.DOWN).rotated(Vector3.UP,PI)
+	search.vertical_velocity = vertical if not is_nan(vertical) else ((1.5-jump_phase)*2.*motor.jump_speed if jump_phase>=1. and jump_phase<2. else 0.)
+	search.trajectory_floor = trajectory_floor
+	search.predict(dt,point,yaw,velocity,goal,_target,strafe_limit if strafe_ground else 0.,jump_phase>=0. and jump_phase<2.,view_rate,facing)
+	_candidate_group = ""
+	var serial := search.search_serial
 	var position := -1.
 	if jump_phase >= 0.:
 		landing_transfer = jump_phase >= 2.
 	elif landing_transfer and (state not in ["Land","Start","Pivot","Stop"] or player.current.age > Search.GROUND_BLEND):
 		landing_transfer = false
 	if remaining > 0.:
-		_slide(dt, remaining, low, not goal.is_zero_approx(), slide_age <= dt)
+		if motor is MoverMotor and player.graph.has("chooser"):
+			_mover_slide(true, low, goal, slide_age <= dt)
+		else:
+			_slide(dt, remaining, low, not goal.is_zero_approx(), slide_age <= dt)
 	# The motor reports the recovery window for another .3 seconds on the
 	# ground. Consume touchdown once, never restart Land after a new command.
 	elif jump_phase >= 0. and jump_phase < 2.:
 		position = _air(jump_phase,speed,descending)
-	elif jump_phase >= 2. and state == "Launch" and (maxf(_impact_speed,descending)>=7. or not (goal.is_zero_approx() and speed>.65)):
+	elif jump_phase >= 2. and state == "Launch" and (motor is MoverMotor or maxf(_impact_speed,descending)>=7. or not (goal.is_zero_approx() and speed>.65)):
 		position = _air(jump_phase,speed,descending)
 	elif state in ["Slide", "SlideIn"]:
-		_slide(dt, 0., low, not goal.is_zero_approx())
+		if motor is MoverMotor and player.graph.has("chooser"):
+			_mover_slide(false, low, goal)
+		else:
+			_slide(dt, 0., low, not goal.is_zero_approx())
+	elif state in ["Recover", "RecoverGrounded"] and motor is MoverMotor and player.graph.has("chooser"):
+		_mover_recover(speed, goal, low)
 	elif state in ["Recover", "RecoverGrounded"]:
 		var support := -1 if goal.is_zero_approx() else search.recovery_transfer_side(player.current)
 		if player.current.frame < minf(16., player.current.end) and support < 0:
@@ -715,18 +724,46 @@ func update(dt: float, point: Vector3, facing: float, velocity: Vector3, goal: V
 		_travel_loop(speed,low)
 	else:
 		_ground(speed,goal,low)
+	# The CMC motion matching node evaluates continuing and alternative
+	# poses every update. Mover's state-driven BlendStack searches on entry.
+	if not motor is MoverMotor and serial == search.search_serial and position < 0. \
+			and (state in ["Start","Loop","Stop","Accelerate","Decelerate","Pivot"] or state in ["Launch","Land"]) \
+			and search.update_match(player.current.key,player.current.frame,group,_candidate_group,player.current.rate):
+		var next := "Loop" if state != "Launch" and "_Loop_" in search.result else state
+		if _candidate_group:
+			group = _candidate_group
+			next = "Accelerate" if search.result.begins_with("Transition_") else "Loop"
+		_play(next,search.result,search.frame,.2,next=="Loop" or search.result=="Jump_Loop_Fall")
 	var clip := player.current
 	if _constrained and state=="Loop":
 		clip.rate = clampf(speed/maxf(clip.feature(0).y,.1),.16,1.5)
+	elif not motor is MoverMotor and state in ["Launch","Land"]:
+		clip.rate = search.cmc_jump_rate(clip.key,clip.frame)
 	elif state == "Land" and not clip.key.begins_with("Jump_F_Land_Stand_"):
 		clip.rate = Search.trajectory_play_rate(clip.rows,clip.frame,search.rate_speed_sum)
 	elif position<0. and state in ["Start","Loop","Stop","Accelerate","Decelerate","Pivot"]:
 		clip.rate = Search.trajectory_play_rate(clip.rows, clip.frame, search.rate_speed_sum)
 	# The sample graph retains world-space travel even as the mesh rotates at rest.
-	if not velocity.is_zero_approx(): _last_travel = velocity
-	player.evaluate(dt,position,_last_travel.rotated(Vector3.UP,-yaw))
-	search.pose = player.pose
-	var previous_offset := _advance_facing_offset(dt,velocity,goal)
+	if velocity.length_squared() > .05*.05: _last_travel = velocity
+	# IsMoving uses current velocity and input in CMC. Mover reads the
+	# predicted velocity near one second, including the braking trajectory.
+	var moving := velocity.abs().max_axis_index()
+	var is_moving := absf(velocity[moving])>.001 and not goal.is_zero_approx()
+	if motor is MoverMotor:
+		var future := search.speeds[2]
+		is_moving = absf(future[future.abs().max_axis_index()])>.1
+	var airborne := jump_phase>=0. and jump_phase<2.
+	steering.begin(player,search.query,motor is MoverMotor,is_moving,airborne,remaining>0.)
+	player.steer_sample = steering.adjust
+	var direction := _warp_direction(facing,speed,airborne,remaining>0.)
+	if motor is MoverMotor and chooser:
+		chooser.update_turn(dt,facing)
+		if _mover_chooser_clip and not _constrained:
+			clip.rate = chooser.play_rate(clip,speed)
+	player.evaluate(dt,position,direction.rotated(Vector3.UP,-yaw),speed)
+	player.steer_sample = Callable()
+	if not motor is MoverMotor: search.track(clip.key,clip.frame,group)
+	search.pose = player.pose.duplicate()
 	_last_speed = speed
 	if lean_layer:
 		# Apply this after Pose Search and before foot placement. The
@@ -744,58 +781,15 @@ func update(dt: float, point: Vector3, facing: float, velocity: Vector3, goal: V
 			bank_angle = clampf(atan2(speed*turn_rate,motor.gravity)*.19,-.21,.21)*smoothstep(2.,5.,speed)
 		lean = lerpf(lean,bank_angle,1.-exp(-dt*10.))
 	_previous_velocity = velocity
-	# CMC keeps the rendered root at the capsule with a zero translation
-	# radius. Rotation stays in Accumulate, using the steered root attribute.
-	origin = point
-	var steer_heading := _turn_goal if state=="Turn" else _target
-	if goal.length_squared()>.01:
-		# Get_DesiredFacing samples trajectory rotation at +0.5 seconds.
-		steer_heading = yaw + lerp_angle(search.query[2].y,search.query[3].y,(.50-.35)/(.70-.35))
-	var authored_turn := state in ["Pivot","Turn"] or "_Reface_" in clip.key
-	# Apply course steering in the unblended frame. This keeps camera pans
-	# responsive without steering away the residual rotation a second time.
-	var next := yaw - previous_offset + _steer(dt,steer_heading,authored_turn)
-	# Discrete turns and reorienting starts already have root rotation.
-	# Adding capsule alignment there doubles the turn. Continue to follow
-	# a sustained camera pan when its target keeps moving with the player.
-	var panning := command_step > .6 * dt and command_step < 12. * dt
-	var follow_course := panning if authored_turn else state in ["Loop","Start","Accelerate","Decelerate"]
-	if follow_course and speed>.6 and goal.length_squared()>.01:
-		var course := atan2(-velocity.x,-velocity.z)
-		var lead := clampf(angle_difference(course,_target),-.12,.12)
-		if authored_turn:
-			# The clip already supplies part of the lead on a continuous bend.
-			lead -= clampf(next - yaw, minf(0., lead), maxf(0., lead))
-		next = lerp_angle(next,course+lead,1.-exp(-24.*dt))
-	elif jump_phase >= 1. and jump_phase <= 2. and state in ["Launch", "Land"] and speed > .01:
-		# Air control can turn the capsule before it can reverse momentum.
-		# Approach the contact along the incoming path, then pivot on support.
-		next = lerp_angle(next,atan2(-velocity.x,-velocity.z),1.-exp(-10.*dt))
-	elif not authored_turn and state in ["Loop","Start","Accelerate","Decelerate","Launch","Land","Slide","SlideIn","Recover","RecoverGrounded"]:
-		next = lerp_angle(next,facing,1.-exp(-10.*dt))
-	# Once the motor has rounded a corner the remaining sampled rotation
-	# can still point down the old path. Close only the residual angle after
-	# the clip's own turn. Leave the braking and planted reversal untouched.
-	if state=="Pivot" and not panning and speed>motor.walk and not goal.is_zero_approx():
-		var alignment := velocity.normalized().dot(goal.normalized())
-		var push := smoothstep(motor.walk,motor.run,speed)*smoothstep(.1,.85,alignment)
-		var heading := atan2(-velocity.x,-velocity.z)
-		# Don't pull a loaded foot around a reversing root. A shallower
-		# corner can follow travel sooner if the turn is falling behind.
-		if "_180_" in clip.key:
-			push *= smoothstep(Search.GROUND_BLEND,Search.GROUND_BLEND*1.5,clip.age)
-		else:
-			var lag := angle_difference(next,heading)
-			var release := smoothstep(Search.GROUND_BLEND*.5,Search.GROUND_BLEND,clip.age)
-			var behind := lag*angle_difference(heading,_target)>0.
-			var recovery := smoothstep(.55,.84,absf(lag)) if behind else 0.
-			push *= maxf(release*smoothstep(.85,.995,alignment),recovery)
-		next = lerp_angle(next,heading,1.-exp(-8.*push*dt))
-	if strafe_limit>0. and (jump_phase<0. or jump_phase>=2.) and state not in ["Slide","SlideIn","Turn","Pivot"]:
-		if goal.is_zero_approx() and state in ["Idle","Stop","Stance"]:
-			# Preserve the planted heading until the turn-in-place clip takes over.
-			next = yaw
-		elif _sector != "F" or state not in ["Start","Loop","Accelerate","Decelerate"]:
-			next = facing
-	next += _facing_offset
-	yaw = wrapf(rotate_toward(yaw,next,14.*dt),-PI,PI)
+	# Get_OffsetRootRotationMode accumulates the blended root rotation.
+	# External slots (traversal, seating, paired motion) bypass this graph
+	# and initialize their new reference frame through resume_motion().
+	var radius := settings.graph.translation_radius
+	if radius < 0.: radius = player.graph.get("radius",0.)
+	var linear := Graph.Root.Mode.INTERPOLATE if is_moving and not airborne else Graph.Root.Mode.RELEASE
+	var linear_half := settings.graph.translation_half_life
+	if linear_half == .20: linear_half = .30 if is_moving else .10
+	graph_root.update(dt,point,facing,player.displacement.rotated(Vector3.UP,yaw),
+			player.rotation_delta,linear,Graph.Root.Mode.ACCUMULATE,radius,linear_half,settings.graph.rotation_half_life)
+	origin = graph_root.point
+	yaw = graph_root.yaw

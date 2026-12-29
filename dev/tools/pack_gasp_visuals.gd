@@ -31,10 +31,19 @@ func _add_skin(skins: Node3D, driver: Skeleton3D, label: String, colors: Array) 
 	var state := FBXState.new()
 	state.set_handle_binary_image(GLTFState.HANDLE_BINARY_DISCARD_TEXTURES)
 	if document.append_from_file(SOURCE+"SKM_"+label+"_Simple.fbx",state) != OK:
+		push_error("Failed to load the exported "+label+" FBX")
 		return false
 	var imported := document.generate_scene(state,30,false,false)
+	if not imported:
+		push_error("Cannot instantiate "+label)
+		return false
 	var rig := imported.find_child("Skeleton3D",true,false) as Skeleton3D
-	var mesh := rig.find_children("*","MeshInstance3D",true,false)[0] as MeshInstance3D
+	var meshes := rig.find_children("*","MeshInstance3D",true,false) if rig else []
+	if meshes.size()!=1 or not meshes[0].skin or not meshes[0].mesh:
+		push_error("Expected one skinned mesh in "+label)
+		imported.free()
+		return false
+	var mesh := meshes[0] as MeshInstance3D
 	var skin := Skin.new()
 	# Keep the original skin weights and per-bone bind coordinates. Applying
 	# them through the shared rig aligns the feet and hands with gameplay.
@@ -46,6 +55,7 @@ func _add_skin(skins: Node3D, driver: Skeleton3D, label: String, colors: Array) 
 		while match_bone >= 0 and driver.find_bone(rig.get_bone_name(match_bone)) < 0:
 			match_bone = rig.get_bone_parent(match_bone)
 		if match_bone < 0:
+			push_error("Missing "+label+" bind for "+str(bone_name))
 			imported.free()
 			return false
 		var bind := mesh.skin.get_bind_pose(i)
@@ -56,7 +66,7 @@ func _add_skin(skins: Node3D, driver: Skeleton3D, label: String, colors: Array) 
 	for i in mesh.mesh.get_surface_count():
 		var material := StandardMaterial3D.new()
 		material.resource_name = label+" "+("shell" if i == 0 else "trim")
-		material.albedo_color = Color(colors[i])
+		material.albedo_color = Color(colors[mini(i,colors.size()-1)])
 		material.roughness = .62
 		material.metallic = .22
 		mesh.mesh.surface_set_material(i,material)

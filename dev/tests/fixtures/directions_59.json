@@ -59,22 +59,22 @@
   8,
   2.0,
   0.0,
-  "Walk_Start_F_Lfoot",
+  "Walk_Start_F_Rfoot",
   "Walk_Stop_F_Rfoot"
  ],
  [
   9,
   1.41421,
   1.41421,
-  "Walk_Start_FR_Rfoot",
-  "Walk_Stop_FR_Rfoot"
+  "Walk_Start_FR_Lfoot",
+  "Walk_Stop_FR_Lfoot"
  ],
  [
   10,
   0.0,
   1.8,
-  "Walk_Start_RL_Lfoot",
-  "Walk_Stop_RL_Lfoot"
+  "Walk_Start_RR_Lfoot",
+  "Walk_Stop_RR_Lfoot"
  ],
  [
   11,
@@ -101,7 +101,7 @@
   14,
   0.0,
   -1.8,
-  "Walk_Start_LL_Lfoot",
+  "Walk_Start_LL_Rfoot",
   "Walk_Stop_LL_Rfoot"
  ],
  [
@@ -120,51 +120,51 @@
  ],
  [
   17,
-  3.53553,
-  3.53553,
-  "Run_Start_FR_Rfoot",
-  "Run_Stop_FR_Lfoot"
+  1.59099,
+  1.59099,
+  "Crouch_Start_FR_Rfoot",
+  "Crouch_Stop_FR_Rtfoot"
  ],
  [
   18,
   0.0,
   2.0,
-  "Crouch_Start_RL_Lfoot",
-  "Crouch_Stop_RL_Lfoot"
+  "Crouch_Start_RR_Lfoot",
+  "Crouch_Stop_RR_Lfoot"
  ],
  [
   19,
-  -2.12132,
-  2.12132,
-  "Run_Start_BR_Rfoot",
-  "Run_Stop_BR_Rfoot"
+  -1.2727899999999999,
+  1.2727899999999999,
+  "Crouch_Start_BR_Rfoot",
+  "Crouch_Stop_BR_Lfoot"
  ],
  [
   20,
   -1.8,
   0.0,
-  "Crouch_Start_B_Rfoot",
-  "Crouch_Stop_B_Rfoot"
+  "Crouch_Start_B_Lfoot",
+  "Crouch_Stop_B_Lfoot"
  ],
  [
   21,
-  -2.12132,
-  -2.12132,
-  "Run_Start_BL_Rfoot",
-  "Run_Stop_BL_Rfoot"
+  -1.2727899999999999,
+  -1.2727899999999999,
+  "Crouch_Start_BL_Rfoot",
+  "Crouch_Stop_BL_Rfoot"
  ],
  [
   22,
   0.0,
   -2.0,
-  "Crouch_Start_LR_Rfoot",
-  "Crouch_Stop_LR_Rfoot"
+  "Crouch_Start_LL_Rfoot",
+  "Crouch_Stop_LL_Rfoot"
  ],
  [
   23,
-  3.53553,
-  -3.53553,
-  "Run_Start_FL_Lfoot",
-  "Run_Stop_FL_Rfoot"
+  1.59099,
+  -1.59099,
+  "Crouch_Start_FL_Rfoot",
+  "Crouch_Stop_FL_Rfoot"
  ]
 ]

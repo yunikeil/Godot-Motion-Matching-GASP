@@ -65,7 +65,7 @@ def features(data, curves):
         t,v=values.get(name,([],[]))
         return np.interp(index/FPS,t,v) if t else np.full(n,default)
     rows.append(np.column_stack((curve("movedata_speed")*.01,curve("enable_warping"),curve("steeringtargettime"))))
-    rows.append(np.column_stack((curve("mindynamicplayrate",.75),curve("maxdynamicplayrate",1.25),curve("disablepelvisadjustment"))))
+    rows.append(np.column_stack((curve("mindynamicplayrate",1. if "--library" in sys.argv else .75),curve("maxdynamicplayrate",1.25),curve("disablepelvisadjustment"))))
     rows.append(np.column_stack((curve("disableleftfootik"),curve("disablerightfootik"),curve("phase"))))
     for h in (0.,.70,1.):
         rows.append(relative(velocity[np.minimum(n-1,index+round(h*FPS))]))
@@ -75,6 +75,9 @@ def features(data, curves):
 
 
 def main():
+    if ROOT == Path(".godot/native"):
+        import native_schema
+        native_schema.build(ROOT)
     directory=ROOT/"search"
     directory.mkdir(exist_ok=True)
     metadata={p.stem:p for p in ARCHIVE.rglob("*.json")}

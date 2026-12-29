@@ -5,6 +5,7 @@ from pathlib import Path
 
 src = Path(".godot/gasp_audit")
 rows = json.loads((src/"NPCLevel.json").read_text())
+bone_count = len(json.loads(Path(".godot/interactions/bones.json").read_text())[0])
 scene = {"agents": [], "benches": [], "entries": {}}
 for actor in rows:
     x, y, z = actor["p"]
@@ -26,7 +27,7 @@ for file in sorted(src.glob("M_interaction_bench_into_*_Montage.t3d")):
     key = "M_interaction_" + name
     # Candidate positions in the bench slot's local frame.
     import numpy as np
-    raw = np.fromfile(Path(".godot/interactions/samples")/(key+".bin"), "<f4").reshape(-1,88,7)
+    raw = np.fromfile(Path(".godot/interactions/samples")/(key+".bin"), "<f4").reshape(-1,bone_count,7)
     scene["entries"][name] = dict(warp=warp, complete=complete,
         path=(-raw[:int(searchable)+1,0,:3:2]).astype(float).round(4).tolist())
 assert len(scene["entries"]) == 10 and len(scene["agents"]) == 5 and len(scene["benches"]) == 3

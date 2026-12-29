@@ -98,7 +98,49 @@ func _check_side(mirror: bool) -> void:
 	lab.queue_free()
 	await frames(2)
 
+# UE 5.9 PIE reversal.pose and reversal_reference.csv, frames 539-678.
+func _check_capture() -> void:
+	await _setup(24)
+	body.normal_run = true
+	cmd.sprint = true
+	cmd.axis = Vector2.UP
+	await frames(82)
+	cmd.axis = Vector2.DOWN
+	await frames(67)
+	cmd.axis = Vector2.ZERO
+	cmd.sprint = false
+	await frames(137)
+	cmd.axis = Vector2.UP
+	await frames(107)
+	var source := FileAccess.open("res://dev/tests/fixtures/reversal_chain_59.txt",FileAccess.READ)
+	if not source:
+		check(false,"Missing UE chained reversal capture")
+		lab.queue_free()
+		await frames(2)
+		return
+	var origin: Vector3 = walker.position
+	var position_error := 0.
+	var velocity_error := 0.
+	var yaw_error := 0.
+	var clip_differences := 0
+	for tick in 140:
+		if tick%36==0: cmd.axis = -cmd.axis
+		await physics_frame
+		var row := source.get_line().split(",")
+		var point: Vector3 = walker.position-origin
+		position_error = maxf(position_error,Vector2(point.z,point.x).distance_to(Vector2(row[0].to_float(),row[1].to_float())))
+		velocity_error = maxf(velocity_error,absf(walker.velocity.z-row[2].to_float()))
+		yaw_error = maxf(yaw_error,absf(angle_difference(body.controller.yaw,deg_to_rad(row[3].to_float()))))
+		clip_differences += int(body.controller.player.current.key!=row[4])
+	print("UE chained reversal max position/speed/root errors ",position_error," / ",velocity_error," / ",rad_to_deg(yaw_error)," degrees, clip differences ",clip_differences)
+	check(position_error < .002 and velocity_error < .002,"UE recorded chained reversal trajectory")
+	check(yaw_error < deg_to_rad(10.),"UE recorded chained reversal root yaw")
+	check(clip_differences <= 7,"UE recorded chained reversal clips")
+	lab.queue_free()
+	await frames(2)
+
 func test() -> void:
+	await _check_capture()
 	await _check_side(false)
 	await _check_side(true)
 	await _check_exits(false)

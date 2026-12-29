@@ -26,10 +26,12 @@ func update(actor, held: bool, jump: bool, dt: float) -> void:
 		return
 	if jump or not actor.is_on_floor():
 		active = false
+		if dynamics:
+			remaining = 0.
 		weight = 0.
 		return
 	var speed: float = actor.velocity.slide(Vector3.UP).length()
-	if active and dynamics and dynamics.slide_should_end(speed):
+	if active and dynamics and (not held or dynamics.slide_should_end(speed)):
 		active = false
 		remaining = 0.
 		weight = 0.
@@ -43,9 +45,12 @@ func update(actor, held: bool, jump: bool, dt: float) -> void:
 		_drag = (speed-actor.crouch_speed) / remaining
 		age = 0.
 		active = true
+	# The Mover slide exits through its speed and crouch conditions. This
+	# flat-ground estimate serves consumers such as the slide sound selector.
+	if dynamics:
+		remaining = maxf(.08,(speed-2.)/5.)+dt
 	# A wall can shorten the slide. Recover in place rather than pushing
 	# against the obstacle or snapping directly to the standing pose.
-	if dynamics: remaining = maxf(.08,(speed-2.)/5.)+dt
 	if speed < .1 or actor.is_on_wall():
 		remaining = minf(remaining,.17)
 	age += dt

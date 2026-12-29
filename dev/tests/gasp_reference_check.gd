@@ -2,7 +2,7 @@ extends "res://dev/tests/gasp_test.gd"
 
 const Routes = preload("res://dev/tests/fixtures/locomotion_routes.gd")
 
-# Measured reference on the temporary flat floor in UE 5.7 PIE at 60 Hz.
+# Measured reference on the temporary flat floor in UE 5.9 PIE at 60 Hz.
 func test():
 	var lab = walking_level()
 	root.add_child(lab)
@@ -20,7 +20,7 @@ func test():
 	var worst := Vector3.ZERO
 	var angles := 0.
 	var velocities := 0.
-	var source := FileAccess.open("res://dev/tests/fixtures/cmc_57.txt",FileAccess.READ)
+	var source := FileAccess.open("res://dev/tests/fixtures/cmc_59.txt",FileAccess.READ)
 	var trace: FileAccess
 	if "--trace-cmc" in OS.get_cmdline_user_args():
 		trace = FileAccess.open("res://.godot/cmc_replay.csv",FileAccess.WRITE)
@@ -43,6 +43,10 @@ func test():
 			amount = maxf(amount,body.controller.lean_layer.weights.x)
 		var rig = body.rig
 		var p = body.controller.player
+		if n==947:
+			check(p.current.key=="Crouch_Start_F_Lfoot","Wrong crouch start support after landing")
+		if n>=947 and n<1085 and p.current.key.begins_with("Crouch_Start_F_"):
+			check(p.current.key=="Crouch_Start_F_Lfoot","Crouch start switched to the opposite foot")
 		var data := [n,p.current.key,p.current.frame,w.position.x-origin.x,w.position.y-origin.y,w.position.z-origin.z,w.velocity.x,w.velocity.y,w.velocity.z]
 		var j := 0
 		for bone in ["ball_l","ball_r","pelvis","head"]:

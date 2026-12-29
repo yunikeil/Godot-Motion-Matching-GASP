@@ -4,7 +4,9 @@ func test():
 	var lib = preload("res://scenes/demos/animation_library.tscn").instantiate()
 	root.add_child(lib)
 	await frames(2)
-	check(lib.index.size()==1374,"Wrong catalog size")
+	check(lib.index.size()==1879,"Wrong catalog size")
+	for key in ["LookAtPOI_test_relaxed_gesture_agree_v2","M_ragdoll_getup_crouch_F","M_relaxed_ragdoll_tackle_run_F_Lfoot_A"]:
+		check(lib.index.has(key),"Missing UE 5.9 sequence "+key)
 	var counts := {}
 	var idx := 0
 	for label in lib.index:

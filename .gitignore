@@ -20,9 +20,11 @@ export_credentials.cfg
 /dev/tools/parkour_height.json
 /dev/tools/layout.json
 /mechanics/character/full_body/library.json
+/mechanics/character/full_body/graph.json
 /mechanics/character/full_body/traversal_cmc.json
 /scenes/demos/course_layout.json
 /scenes/demos/npc_level.json
+/scenes/demos/ragdoll_layout.json
 
 # Intermediate Unreal, import and capture files
 *.uasset

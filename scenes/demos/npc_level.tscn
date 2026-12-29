@@ -4,3 +4,4 @@
 
 [node name="NPCLevel" instance=ExtResource("1")]
 npc_level = true
+start_mover = false

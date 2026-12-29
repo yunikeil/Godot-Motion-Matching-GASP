@@ -26,7 +26,8 @@ func _initialize():
 			return
 		chunk.data[key] = raw.compress(FileAccess.COMPRESSION_ZSTD)
 		bank.features[key] = rows
-	if clips.size()!=(491 if library else 26 if extras else 44):
+	if clips.is_empty() or bank.features.size()!=clips.size():
+		push_error("Missing or duplicate clips in "+folder)
 		quit(1)
 		return
 	print(folder," clips ",clips.size())

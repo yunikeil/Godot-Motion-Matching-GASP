@@ -14,7 +14,7 @@ const TOOLS := [
 	["M", "Change character"], ["N", "CMC / Mover"], ["Arrows", "Move in world axes"],
 	["R", "Reset to start"], ["J", "Teleport to target"]
 ]
-const DEBUG_KEYS := [["P", "Show trajectory"], ["F7", "Animation debug"]]
+const DEBUG_KEYS := [["P", "Show trajectory"], ["F7", "Animation debug"], ["K", "Fall / recover"]]
 const WINDOW := [["F11", "Fullscreen"], ["Esc", "Release cursor"], ["LMB", "Lock cursor"]]
 
 const MARGIN := 26.
@@ -49,8 +49,9 @@ func _setup(block: HBoxContainer, right: bool) -> void:
 
 func character(npc: bool) -> void:
 	var movement := MOVEMENT.duplicate()
-	if npc: movement.append(["E", "Sit / stand"])
-	var scenes := [["F4", "Animation library"]]
+	if npc: movement.append_array([["E", "Sit / stand"], ["F", "Shove / running tackle"], ["G", "Takedown"]])
+	var scenes := [["F4", "Animation library"], ["F10", "Ragdoll course"]]
+	if npc: scenes.append(["F6", "Snow / mud / reset"])
 	scenes.append(["F1 / F9", "Back to course"] if npc else ["F9", "NPC level"])
 	_fill(lines, [movement, WEAPONS, CAMERA])
 	_fill(tools, [TOOLS, DEBUG_KEYS, scenes, WINDOW])
@@ -65,3 +66,8 @@ func _fill(block: HBoxContainer, sections: Array) -> void:
 				text.append(pair[i])
 		column.text = "\n".join(text)
 	block.reset_size()
+
+func surface_contrast(snow: bool) -> void:
+	for block in [lines,tools]:
+		for column in block.get_children():
+			column.add_theme_color_override("font_color",Color("202738") if snow else Color.WHITE)

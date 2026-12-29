@@ -35,6 +35,21 @@ func _reverse(approach_ticks: int, axis: Vector2, sprinting: bool, from_stop := 
 	var approach: Vector3 = walker.velocity.slide(Vector3.UP)
 	var course := -approach.normalized()
 	var start_yaw: float = body.controller.yaw
+	var start_point: Vector3 = walker.position
+	# The UE 5.9 PIE fixtures align each approach at the input reversal.
+	var reference: FileAccess
+	if approach_ticks in [82, 88, 111] and axis == Vector2.UP and sprinting and not from_stop:
+		var suffix := "" if approach_ticks == 82 else "_%d" % approach_ticks
+		reference = FileAccess.open("res://dev/tests/fixtures/reversal_sprint%s_59.txt" % suffix, FileAccess.READ)
+		if not reference:
+			check(false, "Missing UE sprint reversal reference for %d ticks" % approach_ticks)
+			lab.queue_free()
+			await frames(2)
+			return
+	var root_error := 0.
+	var trajectory_error := 0.
+	var speed_error := 0.
+	var clip_differences := 0
 	command.axis = -axis
 	var inversion_yaw := -1.
 	var exit_error := INF
@@ -48,6 +63,13 @@ func _reverse(approach_ticks: int, axis: Vector2, sprinting: bool, from_stop := 
 		var facing := Vector3.FORWARD.rotated(Vector3.UP, graph.yaw)
 		used_pivot = used_pivot or graph.state == "Pivot"
 		grounded = grounded and walker.is_on_floor()
+		if reference:
+			var row := reference.get_line().split(",")
+			var position: Vector3 = walker.position-start_point
+			trajectory_error = maxf(trajectory_error,Vector2(position.z,position.x).distance_to(Vector2(row[0].to_float(),row[1].to_float())))
+			speed_error = maxf(speed_error,absf(walker.velocity.z-row[2].to_float()))
+			root_error = maxf(root_error,absf(angle_difference(graph.yaw,deg_to_rad(row[3].to_float()))))
+			clip_differences += int(graph.player.current.key!=row[4])
 		if travel > 0.:
 			backwards += travel * maxf(0., -facing.dot(course)) * TICK
 			if inversion_yaw < 0.:
@@ -56,9 +78,15 @@ func _reverse(approach_ticks: int, axis: Vector2, sprinting: bool, from_stop := 
 				exit_error = facing.angle_to(course)
 	var name := "%s, %d ticks, %s" % ["sprint" if sprinting else "run", approach_ticks, axis]
 	check(used_pivot and grounded, "Reversal did not use a grounded pivot " + name)
-	check(inversion_yaw > deg_to_rad(5.), "The actor reversed before the body started to turn " + name)
-	check(exit_error < deg_to_rad(65.), "Too much heading lag at walking speed after the reversal " + name)
-	check(backwards < MAX_BACKWARDS_DISTANCE, "The actor traveled backwards during push-off " + name)
+	if reference:
+		print("UE sprint reversal ",name," max trajectory/speed/root errors ",trajectory_error," / ",speed_error," / ",rad_to_deg(root_error)," degrees, clip differences ",clip_differences)
+		check(trajectory_error < .002 and speed_error < .002,"UE recorded sprint reversal trajectory")
+		check(root_error < deg_to_rad(10.),"UE recorded sprint reversal root yaw")
+		check(clip_differences <= 3,"UE recorded sprint reversal clip")
+	else:
+		check(inversion_yaw > deg_to_rad(5.), "The actor reversed before the body started to turn " + name)
+		check(exit_error < deg_to_rad(65.), "Too much heading lag at walking speed after the reversal " + name)
+		check(backwards < MAX_BACKWARDS_DISTANCE, "The actor traveled backwards during push-off " + name)
 	print("GASP reversal ", name, " yaw at inversion/exit error ", rad_to_deg(inversion_yaw), "/",
 			rad_to_deg(exit_error), " backwards travel (m) ", backwards)
 	lab.queue_free()

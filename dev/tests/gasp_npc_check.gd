@@ -26,6 +26,19 @@ func test():
 	await frames(225)
 	check(npc.player_action.phase==0 and w.is_on_floor(),"Stand up failed")
 	check(w.get_collision_exceptions().is_empty(),"Old collision exception")
+	# Walk the observer through both sides of the distance band. Popping
+	# between the two rosters at the midpoint would invalidate search history.
+	var agent = npc.people[0]
+	var motion = npc.actors[0].motion
+	var limit: float = motion.settings.sparse_distance
+	var margin: float = motion.settings.distance_margin
+	for expected in [true,false]:
+		w.position = agent.position+Vector3.RIGHT*(limit+(margin+1.)*(1. if expected else -1.))
+		await frames(2)
+		check(motion.sparse==expected,"LOD switch missed")
+		w.position = agent.position+Vector3.RIGHT*limit
+		await frames(2)
+		check(motion.sparse==expected,"LOD oscillation at midpoint")
 	check(mouse==Input.mouse_mode,"Mouse capture")
 	lab.queue_free()
 	await frames(3)

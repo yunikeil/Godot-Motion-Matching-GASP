@@ -1,4 +1,4 @@
-"""Run in the UE 5.7 editor on a scratch copy of the user's Game Animation Sample."""
+"""Run in the UE 5.9 editor on a scratch copy of the user's Game Animation Sample."""
 from pathlib import Path
 import re
 import unreal as ue

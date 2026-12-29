@@ -4,21 +4,31 @@ const Bank = preload("bank.gd")
 const FootPlacement = preload("foot_rig.gd")
 const Playback = preload("playback.gd")
 const HISTORY_TIME := .05
+# UE PoseSearchDefines.h: FiniteDelta for trajectory-channel velocity sampling.
+const POSE_FINITE_DELTA := 1. / 60.
 const HORIZONS := [.35, .70, 1.]
 const FORECAST_TIMES := [.35, .40, .50, .70 - 1. / 60., .70, 1. - 1. / 60., 1.]
 const TRAJECTORY_SAMPLES := [0, 4, 6]
-const TURN_DURATION := .35
 const GROUND_BLEND := .50
 const SLIDE_MAX_BLEND := .15
 const SLIDE_CHAIN := [&"pelvis", &"thigh_l", &"calf_l", &"foot_l", &"ball_l",
 		&"thigh_r", &"calf_r", &"foot_r", &"ball_r"]
 const SLIDE_SOLES := [4, 8]
+const Settings = preload("motion_settings.gd")
+const Mover = preload("mover.gd")
+var settings: Settings
+var sparse := false
+var pruned := 0
+var evaluated := 0
+var _recent: Dictionary[String,Dictionary] = {}
 var bank: Bank
 var motor: Resource
+var foot_velocity := PackedVector3Array([Vector3.ZERO,Vector3.ZERO])
+var _last_feet := PackedVector3Array()
+var near_velocity := Vector3.ZERO
 var speeds := PackedVector3Array()
 var rate_speed_sum := 0.
 var pose := PackedVector3Array()
-var plant_anchors := PackedVector3Array()
 var query := PackedVector3Array()
 var reference := Transform3D.IDENTITY
 var trajectory_turn := 0.
@@ -26,27 +36,220 @@ var candidates := 0
 var result := ""
 var frame := 0
 var count := 0
+var search_serial := 0
+var search_database := ""
+var _playing_database := ""
+var _playing := ""
+var _playing_frame := -1
 var best_cost := INF
 var _history: Array[Vector3] = []
 var _angles: Array[float] = []
 var _times: Array[float] = []
 var _clock := 0.
+var _delta := 0.
 var _goal := Vector3.ZERO
-var _forward_limit := -1.
-var _facing := Vector3.ZERO
 var _slide_bones := PackedInt32Array()
 var _slide_parents := PackedInt32Array()
 
-func _init(data: Bank, dynamics: Resource):
+const Schema = preload("pose_schema.gd")
+const NATIVE := &"GaspPoseIndex"
+var native_available := ClassDB.class_exists(NATIVE)
+var native_calls := 0
+var native_rejections := 0
+var active_database := ""
+var pelvis_axis := Vector3.ZERO
+var pelvis_across := Vector3.ZERO
+var vertical_velocity := 0.
+var trajectory_floor: Callable
+var starting := false
+var _cmc := preload("cmc_trajectory.gd").new()
+
+func trajectory_snapshot() -> Dictionary:
+	return _cmc.snapshot()
+
+func predicted_time_to_land() -> float:
+	return _cmc.time_to_land
+var _previous_velocity := Vector3.ZERO
+var _db := {}
+var _schema: Schema
+var _history_limit := .30
+
+func _init(data: Bank, dynamics: Resource, options: Settings = null):
+	settings = options if options else Settings.new()
 	motor = dynamics
 	speeds.resize(3)
 	bank = data
 	query.resize(5)
+	if settings.use_ue_schema and ResourceLoader.exists(Schema.PATH):
+		_schema = load(Schema.PATH)
+	_history_limit = _schema.history if _schema and settings.import_history else settings.history_seconds
+
+# The controller supplies the actual CMC state. A chooser can admit multiple
+# rows (e.g. loops AND starts). Prefer the branch that requested the search.
+func database(label: String, speed := -1., time_to_land := 0., overrides := {}) -> PackedStringArray:
+	_db = {}
+	active_database = ""
+	if not _schema: return bank.groups[label]
+	var landing := "_Lands_" in label
+	var moving := label.ends_with("_Starts") or label.ends_with("_Loops") or label.ends_with("_Pivots")
+	var spin := label.ends_with("_SpinTransition")
+	var traversal := label.ends_with("_FromTraversal")
+	var context := {
+		"ShouldSpinTransition":spin, "JustTraversed":traversal,
+		"MovementMode":int(label.begins_with("Jumps")), "TimeToLand":time_to_land,
+		"MovementState":int(moving or spin or traversal or (landing and "_Idle_" not in label)),
+		"JustLanded_Heavy":landing and label.ends_with("_Heavy"),
+		"JustLanded_Light":landing and label.ends_with("_Light"),
+		"Stance":int(label.begins_with("Crouch")), "Speed2D":100.*(speeds[0].length() if speed<0. else speed),
+		"Gait":2 if "_Sprint_" in label else (1 if "_Run_" in label else 0),
+		"IsStarting":label.ends_with("_Starts"), "IsPivoting":label.ends_with("_Pivots"),
+		"ShouldTurnInPlace":label.ends_with("_TurnInPlace")
+	}
+	context.merge(overrides,true)
+	var choices := _schema.eligible(context,sparse)
+	# The 5.9 sparse crouch table explicitly excludes its pivot row when
+	# IsPivoting is true. Keep a required transfer on a valid dense row.
+	if sparse and ("PSD_Sparse_"+label) not in choices and ("PSD_Dense_"+label) not in choices:
+		choices = _schema.eligible(context,false)
+	for name in choices:
+		if name.ends_with("_"+label):
+			active_database = name
+			_db = _schema.databases[name]
+			return _db.clips
+	# Mandatory transfers can still require the previous gait after the
+	# capsule has already slowed below the chooser's minimum speed.
+	return bank.groups[label]
+
+func choose_cmc_jump(speed: float) -> String:
+	var time := predicted_time_to_land()
+	choose(database("Jumps",speed,time))
+	if not _schema: return "Jumps"
+	var normal := {
+		"key":result, "frame":frame, "cost":best_cost,
+		"database":active_database, "settings":_db,
+		"candidates":candidates, "pruned":pruned, "evaluated":evaluated,
+	}
+	var far := database("Jumps_Far",speed,time)
+	if not _db.is_empty():
+		choose(far)
+		# Both databases are admitted for long flights. Compare costs
+		# after each database bias, including the Far asset bias.
+		if not result.is_empty() and best_cost < normal.cost:
+			candidates += normal.candidates
+			pruned += normal.pruned
+			evaluated += normal.evaluated
+			return "Jumps_Far"
+		normal.candidates += candidates
+		normal.pruned += pruned
+		normal.evaluated += evaluated
+	result = normal.key
+	frame = normal.frame
+	best_cost = normal.cost
+	active_database = normal.database
+	search_database = normal.database
+	_db = normal.settings
+	candidates = normal.candidates
+	pruned = normal.pruned
+	evaluated = normal.evaluated
+	return "Jumps"
+
+func cmc_jump_rate(key: String, cursor: float) -> float:
+	if not _schema or not _schema.jump_rows.has(key) or _cmc.times.is_empty():
+		return 1.
+	var rows: PackedVector3Array = _schema.jump_rows[key]
+	var index := frame if result == key else roundi(cursor)
+	var k := clampi(index,0,bank.count(key)-1)*Schema.WIDTH
+	var recorded := rows[k+5].length()+rows[k+6].length()
+	if recorded <= .0001: return 1.
+	var speed := _cmc.point_at(.20).distance_to(_cmc.point_at(.20-1./60.))
+	speed += _cmc.point_at(.50).distance_to(_cmc.point_at(.50-1./60.))
+	return clampf(60.*speed/recorded,.85,1.15)
+
+func _vectors() -> PackedVector3Array:
+	var values := PackedVector3Array()
+	values.resize(Schema.WIDTH)
+	Schema.encode(values,0,query,0,speeds,0,pose,0,pelvis_axis)
+	if not _last_feet.is_empty():
+		values[10] = foot_velocity[0]
+		values[11] = foot_velocity[1]
+	if not motor is Mover and not _cmc.times.is_empty():
+		var world_to_pose := reference.basis.transposed()
+		values[5] = world_to_pose * _cmc.velocity_at(-POSE_FINITE_DELTA, 0.).slide(Vector3.UP)
+		values[6] = world_to_pose * _cmc.velocity_at(.70 - POSE_FINITE_DELTA, .70).slide(Vector3.UP)
+		values[7] = (world_to_pose * _cmc.velocity_at(1. - POSE_FINITE_DELTA, 1.).slide(Vector3.UP) * 100.).limit_length(1.)
+		values[8] = (values[5] * 100.).limit_length(1.)
+	if _db.get("schema")=="PSS_Idle":
+		values[12] = pelvis_axis
+		values[17] = pelvis_across
+	elif _db.get("schema")=="PSS_Jump" and _trajectory_available():
+		var inverse := reference.basis.transposed()
+		var origin := _trajectory_position(0.)
+		var interval := POSE_FINITE_DELTA
+		values[2] = inverse * (_trajectory_position(-.20) - origin)
+		values[8] = (inverse * (origin - _trajectory_position(-interval)) / interval * 100.).limit_length(1.)
+		var horizons := [.20, .50]
+		for j in horizons.size():
+			var time: float = horizons[j]
+			var next := _trajectory_position(time)
+			values[j] = inverse * (next - origin)
+			values[5 + j] = inverse * (next - _trajectory_position(time - interval)) / interval
+			values[3 + j] = (values[5 + j] * 100.).limit_length(1.)
+		values[14] = values[10] - values[11]
+		values[11] = Vector3.UP * values[11].y
+	# UE FSearchContext::CanUseContinuingPoseValues requires the same
+	# schema. Body channels default to UseContinuingPose, whereas the
+	# trajectory always reads the character's evolving world-space path.
+	if _can_continue():
+		var offset := _playing_frame*Schema.WIDTH
+		var previous := _rows(_playing)
+		for slot in _db.get("continuing_slots",[]):
+			values[slot] = previous[offset+slot]
+	return values
+
+func _trajectory_available() -> bool:
+	return motor.trajectory.available() if motor is Mover else not _cmc.times.is_empty()
+
+func _trajectory_position(time: float) -> Vector3:
+	return motor.trajectory.sample(time).origin if motor is Mover else _cmc.point_at(time)
+
+func _can_continue() -> bool:
+	return _playing_frame>=0 and not _db.is_empty() and _schema.databases[_playing_database].schema==_db.schema
+
+func _weights(recovery := false) -> PackedFloat64Array:
+	var t := maxf(0.,settings.trajectory_weight)
+	var v := maxf(0.,settings.velocity_weight)
+	var b := 0. if pose.is_empty() and not _can_continue() else maxf(0.,settings.body_weight)
+	var c := 0. if pose.is_empty() else maxf(0.,settings.contact_weight)
+	var weights := PackedFloat64Array([.68*t,.68*t,.3*t,.375*t,.375*t,.1*v,.037*v,
+			.056*v*maxf(_goal.length_squared(),speeds[0].length_squared()),0.,1.5*b,0.,0.,0.,.24*c,
+			3.*b,3.*b,3.*b,.014*b,.014*b,.014*b])
+	# Slide recovery is a montage transfer. Match absolute foot and pelvis
+	# positions to avoid crossing the unloaded foot over the planted sole.
+	if not recovery and not _db.is_empty():
+		var code: String = _db.get("profile",_db.normalization+_db.schema)
+		if _schema.coefficients.has(code):
+			weights = _schema.coefficients[code].duplicate()
+			for i in Schema.WIDTH:
+				weights[i] *= t if i<5 else (v if i<9 else b)
+			if not _can_continue() and pelvis_axis.is_zero_approx(): weights[12] = 0.
+			# Contact flags are not cost channels in the UE schemas.
+			weights[13] = 0.
+	return weights
 
 # Match a measured past segment and three future samples, all relative to
 # the presented root. Releasing input predicts finite braking distance.
 func predict(dt: float, point: Vector3, yaw: float, velocity: Vector3, goal: Vector3,
-		goal_angle: float, strafe_limit := 0.) -> void:
+		goal_angle: float, strafe_limit := 0., falling := false, yaw_rate := 0., actor_yaw := NAN) -> void:
+	_db = {}
+	active_database = ""
+	# Velocity of the evaluated feet in character space across successive
+	# animation updates, including the actual blend and orientation warps.
+	if pose.size()>7 and dt>0.:
+		var feet := PackedVector3Array([pose[5],pose[7]])
+		if not _last_feet.is_empty():
+			for i in 2: foot_velocity[i] = (feet[i]-_last_feet[i])/dt
+		_last_feet = feet
+	_delta = dt
 	_clock += dt
 	_times.append(_clock)
 	_history.append(point)
@@ -55,26 +258,71 @@ func predict(dt: float, point: Vector3, yaw: float, velocity: Vector3, goal: Vec
 		_times.pop_front()
 		_history.pop_front()
 		_angles.pop_front()
+	_previous_velocity = Basis(Vector3.UP,-yaw)*reference.basis*speeds[0]
 	reference = Transform3D(Basis(Vector3.UP,yaw),point)
 	_goal = goal
 	var inv := reference.basis.transposed()
 	query[0] = Vector3(0., velocity.length(), 0.)
-	var recent := _times.size() - 1
-	while recent > 0 and _times[recent] > _clock - HISTORY_TIME:
-		recent -= 1
-	var past := inv * (_history[recent]-point)
-	past.y = angle_difference(yaw, _angles[recent])
+	var past_time := _clock - HISTORY_TIME - (0. if motor is Mover else dt)
+	var past := inv * (_position_at(past_time)-_position_at(past_time+HISTORY_TIME))
+	var recent := clampi(_times.bsearch(past_time),0,_angles.size()-1)
+	past.y = angle_difference(yaw,_angles[recent])
 	query[1] = past
-	# Reuse the same directional speed caps for the trajectory and the
-	# higher resolution maneuver search. The instantaneous cap changes
-	# throughout a reversal, even with an unchanged forward command.
-	_forward_limit = strafe_limit if strafe_limit > 0. else -1.
-	_facing = Vector3.FORWARD.rotated(Vector3.UP,goal_angle) if strafe_limit > 0. else Vector3.ZERO
-	var path := motor.forecast(velocity, goal, FORECAST_TIMES, _forward_limit, _facing) as PackedVector3Array
+	var path: PackedVector3Array
+	if motor is Mover:
+		var trajectory = motor.trajectory
+		if trajectory.available():
+			path = PackedVector3Array()
+			var anchor: Vector3 = trajectory.sample(0.).origin
+			for t in FORECAST_TIMES:
+				path.append((trajectory.sample(t).origin-anchor).slide(Vector3.UP))
+			near_velocity = (trajectory.sample(.2).origin-trajectory.sample(.1).origin).slide(Vector3.UP)*10.
+		else:
+			path = PackedVector3Array()
+			path.resize(FORECAST_TIMES.size())
+			near_velocity = Vector3.ZERO
+	elif _cmc.available():
+		var capsule_yaw := goal_angle if is_nan(actor_yaw) else actor_yaw
+		var world_velocity := Vector3(velocity.x, vertical_velocity, velocity.z)
+		var incoming_speed := _previous_velocity.length()
+		var gait := strafe_limit if strafe_limit > 0. else goal.length()
+		var acceleration := goal.normalized() * float(motor.acceleration_limit(incoming_speed, gait))
+		# CMC has zero BrakingFrictionFactor. Ground friction acts on acceleration.
+		var friction := float(motor.ground_friction(incoming_speed, gait)) if acceleration != Vector3.ZERO else 0.
+		_cmc.advance_history(dt, point, world_velocity, capsule_yaw)
+		_cmc.predict(dt, point, world_velocity, acceleration, motor.gravity, falling, trajectory_floor,
+			capsule_yaw, yaw_rate, strafe_limit <= 0., friction, motor.braking, maxf(1.5, goal.length()))
+		path = PackedVector3Array()
+		var anchor := _cmc.point_at(0.)
+		for t in FORECAST_TIMES:
+			path.append((_cmc.point_at(t) - anchor).slide(Vector3.UP))
+		var past_facing := _cmc.facing_at(-HISTORY_TIME)
+		var past_position := inv * (_cmc.point_at(-HISTORY_TIME) - anchor)
+		past_position.y = angle_difference(yaw, atan2(-past_facing.x, -past_facing.z))
+		query[1] = past_position
+		near_velocity = _cmc.velocity_at(.10, .20).slide(Vector3.UP)
+	else:
+		var facing := Vector3.ZERO
+		if strafe_limit > 0.:
+			facing = Vector3.FORWARD.rotated(Vector3.UP, yaw if is_nan(actor_yaw) else actor_yaw)
+		if falling:
+			path = PackedVector3Array()
+			for time in FORECAST_TIMES:
+				path.append(velocity * time)
+			near_velocity = velocity
+		else:
+			var gait := strafe_limit if strafe_limit > 0. else goal.length()
+			path = motor.forecast(velocity, goal, FORECAST_TIMES, gait, facing)
+			var near: PackedVector3Array = motor.forecast(velocity, goal, [.10,.20], gait, facing)
+			near_velocity = (near[1] - near[0]) * 10.
 	# CMC_ABP.Update_Trajectory measures past and future travel over
 	# [-.30, -.20] and [.40, .50] seconds, independent of mesh yaw.
 	var before := _position_at(_clock - .20) - _position_at(_clock - .30)
 	var after := path[2] - path[1]
+	if not motor is Mover and not _cmc.times.is_empty():
+		before = _cmc.velocity_at(-.30, -.20)
+		after = _cmc.velocity_at(.40, .50) * .10
+	starting = not velocity.is_zero_approx() and not goal.is_zero_approx() and after.length()*10. >= velocity.length()+1. and not _playing_database.ends_with("_Pivots")
 	trajectory_turn = before.slide(Vector3.UP).signed_angle_to(after,Vector3.UP)
 	# Pose Search uses the current and .70 s absolute velocity channels for
 	# play rate. The normalized +1 s direction channel cannot supply speed.
@@ -85,10 +333,11 @@ func predict(dt: float, point: Vector3, yaw: float, velocity: Vector3, goal: Vec
 	for i in HORIZONS.size():
 		var future_point := path[TRAJECTORY_SAMPLES[i]]
 		var travel := inv * future_point
-		travel.y = angle_difference(yaw,goal_angle)
-		if strafe_limit<=0. and i==0 and velocity.length()>1. and goal.length()>1.:
-			var heading := atan2(-future_point.x, -future_point.z)
-			travel.y = angle_difference(yaw,lerp_angle(heading,goal_angle,.55))
+		var heading := goal_angle
+		if not motor is Mover and not _cmc.times.is_empty():
+			var direction: Vector3 = _cmc.facing_at(HORIZONS[i])
+			heading = atan2(-direction.x,-direction.z)
+		travel.y = angle_difference(yaw,heading)
 		query[i+2] = travel
 
 func _position_at(time: float) -> Vector3:
@@ -114,19 +363,22 @@ func _cost(rows: PackedVector3Array, k: int, limit: float) -> float:
 	for i in [2,3]:
 		var diff := rows[k+i]-query[i]
 		cost += .68*(diff.x*diff.x+diff.z*diff.z)+.75*(1.-cos(diff.y))
-	cost += .10*rows[k+15].distance_squared_to(speeds[0])
-	cost += .037*rows[k+16].distance_squared_to(speeds[1])
+	cost *= maxf(0., settings.trajectory_weight)
+	if cost >= limit: return cost
+	var velocity_cost := .10*rows[k+15].distance_squared_to(speeds[0])
+	velocity_cost += .037*rows[k+16].distance_squared_to(speeds[1])
 	# Keep direction distinct from a speed error at the longest horizon.
 	var direction_weight := .056 * maxf(_goal.length_squared(), speeds[0].length_squared())
-	cost += direction_weight * rows[k + 17].normalized().distance_squared_to(speeds[2].normalized())
+	velocity_cost += direction_weight * rows[k + 17].normalized().distance_squared_to(speeds[2].normalized())
+	cost += velocity_cost * maxf(0., settings.velocity_weight)
 	if cost >= limit or pose.is_empty():
 		return cost
-	cost += 1.5*(pose[5]-pose[7]).distance_squared_to(rows[k+5]-rows[k+7])
+	var pose_cost := 1.5*(pose[5]-pose[7]).distance_squared_to(rows[k+5]-rows[k+7])
 	for j in [5,7,9]:
-		cost += 3.*pose[j].distance_squared_to(rows[k+j])
-		cost += .014*pose[j+1].distance_squared_to(rows[k+j+1])
+		pose_cost += 3.*pose[j].distance_squared_to(rows[k+j])
+		pose_cost += .014*pose[j+1].distance_squared_to(rows[k+j+1])
 	var contact := pose[11]-rows[k+11]
-	return cost + .24*(contact.x*contact.x+contact.y*contact.y)
+	return cost + pose_cost * maxf(0., settings.body_weight) + maxf(0., settings.contact_weight)*.24*(contact.x*contact.x+contact.y*contact.y)
 
 static func _sample(rows: PackedVector3Array, frame: float, channel: int) -> Vector3:
 	var cursor := maxf(frame, 0.)
@@ -160,126 +412,6 @@ func _foot_pose_cost(rows: PackedVector3Array, cursor: float, from: PackedVector
 	var contact := from[11] - _sample(rows, cursor, 11)
 	return cost + .35 * (contact.x * contact.x + contact.y * contact.y)
 
-func _plant_cost(rows: PackedVector3Array, cursor: float, from: PackedVector3Array,
-		weight: float, root_delta: Vector3, warp: float, anchors: PackedVector3Array,
-		planted: int) -> float:
-	var k := int(cursor) * Bank.WIDTH
-	var next := mini(k + Bank.WIDTH, rows.size() - Bank.WIDTH)
-	var fraction := cursor - int(cursor)
-	var contact := from[11].lerp(rows[k + 11].lerp(rows[next + 11], fraction), weight)
-	var cost := 0.
-	for side in anchors.size():
-		if not (planted & (1 << side)):
-			continue
-		var index := 5 + 2 * side
-		var foot := rows[k + index].lerp(rows[next + index], fraction).rotated(Vector3.UP, warp)
-		var target := from[index].lerp(foot, weight) + root_delta
-		# A clip may carry on with the current plant, or let its contact
-		# curve unload that leg. Avoid keeping weight on a foot whose target
-		# would leave FootPlacement's valid plant radius within the fade.
-		var distance := (target - anchors[side]).slide(Vector3.UP).length()
-		var overreach := maxf(0., distance / FootPlacement.UNPLANT_RADIUS - 1.)
-		cost += 4. * smoothstep(FootPlacement.PLANT_CONTACT, 1., contact[side]) * overreach * overreach
-	return cost
-
-func _support_at_fade(rows: PackedVector3Array, entry: int, half: float, handoff: float,
-		outgoing: PackedVector2Array, foot_fade: float, anchors: PackedVector3Array) -> Vector2i:
-	var active := 0
-	for side in anchors.size():
-		if anchors[side].is_finite():
-			active |= 1 << side
-	var after_half := active
-	for i in range(1, outgoing.size()):
-		if active == 0:
-			break
-		var phase := i / float(outgoing.size() - 1)
-		var before_middle := phase <= .5
-		var sample_frame := lerpf(entry, half, phase * 2.) if before_middle else lerpf(half, handoff, phase * 2. - 1.)
-		var k := int(sample_frame) * Bank.WIDTH
-		var next := mini(k + Bank.WIDTH, rows.size() - Bank.WIDTH)
-		var candidate_contact := rows[k + 11].lerp(rows[next + 11], sample_frame - int(sample_frame))
-		var weight := smoothstep(0., foot_fade, phase * foot_fade)
-		var contacts := outgoing[i].lerp(Vector2(candidate_contact.x, candidate_contact.y), weight)
-		for side in anchors.size():
-			if contacts[side] <= FootPlacement.PLANT_CONTACT:
-				active &= ~(1 << side)
-		if before_middle:
-			after_half = active
-	# Released and replanted contact belongs to a new anchor.
-	return Vector2i(after_half, active)
-
-func _turn_warp(rows: PackedVector3Array, cursor: float, motion: Vector3) -> float:
-	var k := int(cursor) * Bank.WIDTH
-	var next := mini(k + Bank.WIDTH, rows.size() - Bank.WIDTH)
-	var fraction := cursor - int(cursor)
-	var speed := rows[k + 15].lerp(rows[next + 15], fraction)
-	var alpha := lerpf(rows[k + 12].y, rows[next + 12].y, fraction)
-	return Playback.Sample.motion_angle(speed, motion) * clampf(alpha, 0., 1.)
-
-func _point_on_path(path: PackedVector3Array, cursor: float) -> Vector3:
-	var index := mini(int(cursor), path.size() - 1)
-	return path[index].lerp(path[mini(index + 1, path.size() - 1)], cursor - int(cursor))
-
-func _support_path(rows: PackedVector3Array, j: int, future: PackedVector3Array,
-		matching_steps: int, preview_steps: int, half_time: float, end_time: float,
-		reverse: Vector3, chained: bool) -> Vector3:
-	var cost := 0.
-	var support := 0.
-	var misdirected_push := 0.
-	var sample_yaw := rows[j * Bank.WIDTH].x
-	var cursor := float(j)
-	var half := cursor
-	var handoff := cursor
-	var fore_step := roundi(HORIZONS[1] * Bank.FPS)
-	for tick in preview_steps:
-		var before := int(cursor) * Bank.WIDTH
-		var query_speed := future[tick].length() + future[tick + fore_step].length()
-		var rate := trajectory_play_rate(rows, cursor, query_speed)
-		# Playback presents the chosen frame on its first 60 Hz tick.
-		var after := cursor + rate * (.5 if tick == 0 else 1.)
-		if half_time >= tick and half_time <= tick + 1:
-			half = lerpf(cursor, after, half_time - tick)
-		if end_time >= tick and end_time <= tick + 1:
-			handoff = lerpf(cursor, after, end_time - tick)
-		cursor = after
-		var offset := int(cursor) * Bank.WIDTH
-		var fraction := cursor - int(cursor)
-		var heading := lerpf(rows[offset].x, rows[offset + Bank.WIDTH].x, fraction) - sample_yaw
-		if not reverse.is_zero_approx():
-			# The motor, rather than the clip, decides when acceleration
-			# resumes. A compatible take should already be turning into that
-			# push. Compare the travel covered before its root is aligned.
-			var push := maxf(0., future[tick].dot(reverse))
-			var forward := Vector3.FORWARD.rotated(Vector3.UP, heading)
-			misdirected_push += push * (1. - forward.dot(reverse)) / Bank.FPS
-		if tick >= matching_steps:
-			continue
-		# Compare recorded and predicted root travel in the same frame at
-		# the source sampling rate. A root mismatch adds slip during support.
-		var recorded := rows[offset + 15].lerp(rows[offset + Bank.WIDTH + 15], fraction).rotated(Vector3.UP, heading) * rate
-		var velocity_delta := (future[tick] - recorded).slide(Vector3.UP)
-		cost += velocity_delta.length_squared()
-		for side in 2:
-			var last_contact := rows[before + 11][side]
-			var contact := rows[offset + 11].lerp(rows[offset + Bank.WIDTH + 11], fraction)[side]
-			var response := minf(last_contact, contact)
-			var index := 6 + 2 * side
-			var recorded_foot := rows[offset + index].lerp(rows[offset + Bank.WIDTH + index], fraction)
-			recorded_foot = recorded_foot.rotated(Vector3.UP, heading).slide(Vector3.UP) * rate
-			var extra_slip := maxf(0., (recorded_foot + velocity_delta).length() - recorded_foot.length())
-			support += response * extra_slip * extra_slip
-	# A turn off an established gait needs more anticipation than a change
-	# of mind during slow push-off. Weight this term by incoming kinetic energy.
-	var approach := maxf(0., -speeds[0].dot(reverse))
-	var gait_fraction := clampf(approach / maxf(.01, _goal.length()), 0., 1.)
-	# During a chained turn the exit forecast already accounts for the
-	# new push. Ramp in its full weight as the approach reaches a running gait.
-	if chained:
-		var slow_gait := maxf(motor.walk, motor.crouch)
-		gait_fraction = minf(1., speeds[0].length() / maxf(.01, slow_gait))
-	var alignment := pow(misdirected_push * gait_fraction / FootPlacement.UNPLANT_RADIUS, 2.)
-	return Vector3((.24 * cost + .30 * support) / matching_steps + alignment, half, handoff)
-
 # Advance each active blend layer without mutating its cursor. This includes
 # the last pivot when a player changes their mind before the fade completes.
 func _continuation(layers: Array, t: float) -> PackedVector3Array:
@@ -296,195 +428,31 @@ func _continuation(layers: Array, t: float) -> PackedVector3Array:
 			elif index < 9:
 				value = value.rotated(Vector3.UP, layer.warp)
 			elif index < 11:
-				value = value.rotated(Vector3.UP, layer.warp * .5)
-			var bone := &"pelvis" if index == 9 or index == 10 else &"foot_l"
+				value = value.rotated(Vector3.UP, layer.warp * settings.spine_share)
+			var bone := &"pelvis" if index == 9 or index == 10 else (&"foot_r" if index == 7 or index == 8 else &"foot_l")
 			var weight: float = 1. if i == 0 else layer.weight_at(layer.age + t, bone)
-			sample_pose[index] = sample_pose[index].lerp(value, weight)
+			var mixed := sample_pose[index].lerp(value,weight)
+			if index == 11 and i > 0:
+				mixed.y = lerpf(sample_pose[index].y,value.y,layer.weight_at(layer.age+t,&"foot_r"))
+			sample_pose[index] = mixed
 	return sample_pose
 
-# Takeoff and landing clips have different lead-ins. Rank the left/right
-# takes at the same physical event, including the feet halfway into the fade.
-func choose_jump(keys: PackedStringArray, layers: Array, fade: float, landing: bool) -> void:
-	var half := Playback.Sample.bone_duration(fade, &"foot_l") * .5
-	var entry := _continuation(layers, 0.)
-	var mid := _continuation(layers, half)
-	best_cost = INF
-	count += 1
-	candidates = 0
+func choose_stop(keys: PackedStringArray, prefix: String) -> bool:
+	var eligible := PackedStringArray()
 	for key in keys:
-		var rows: PackedVector3Array = bank.features[key]
-		var event := 1
-		while event < bank.count(key) - 1:
-			var height := rows[event * Bank.WIDTH].z
-			if (height <= .001 if landing else height >= .025):
-				break
-			event += 1
-		# A moving landing absorbs weight on one foot before transferring
-		# it to the next. Match the first loaded sole, not just root height.
-		if landing and "_Stand_" not in key:
-			var loaded := event
-			while loaded < bank.count(key):
-				var contacts := rows[loaded * Bank.WIDTH + 11]
-				if maxf(contacts.x, contacts.y) >= FootPlacement.PLANT_CONTACT:
-					event = loaded
-					break
-				loaded += 1
-		var start := event - .5
-		var cost := _foot_pose_cost(rows, start, entry, 0.)
-		cost += _foot_pose_cost(rows, start + half * Bank.FPS, mid, 0.)
-		candidates += 1
-		if cost < best_cost:
-			best_cost = cost
-			result = key
-			frame = event
-
-func choose_maneuver(keys: PackedStringArray, prefix: String, both: bool, layers: Array,
-		fade: float, chained := false, landing := false) -> bool:
-	count += 1
-	candidates = 0
-	best_cost = INF
-	result = ""
-	var turning := _goal.length_squared() > .01
-	var foot_fade := Playback.Sample.bone_duration(fade, &"foot_l")
-	var refine_phase := _reversal_after_corner(prefix,layers)
-	var phase_entry_weight := smoothstep(0.,1.,.25)/smoothstep(0.,1.,.5)
-	var refined_cost := INF
-	var horizons: Array[float] = []
-	var matching_steps := ceili(maxf(foot_fade, TURN_DURATION) * Bank.FPS)
-	var exit_course := reference.basis.transposed() * _goal.normalized()
-	# A runner interrupted during braking still needs to match the next
-	# push, even when the capsule has slowed below the walking pace.
-	var slow_gait := maxf(motor.walk, motor.crouch)
-	var interrupted := chained or landing or (_forward_limit > 0. and "_180" in prefix)
-	var running := _goal.length() > slow_gait and (interrupted or speeds[0].length() > slow_gait)
-	# After a reversal the actor may still be rotating when the
-	# player asks for an obtuse corner. Forecast that push as well.
-	var threshold := cos(1.96 if interrupted else 2.48)
-	var reverse := exit_course if running and speeds[0].normalized().dot(exit_course) < threshold else Vector3.ZERO
-	var preview := maxi(matching_steps, roundi(HORIZONS[1] * Bank.FPS)) if not reverse.is_zero_approx() else matching_steps
-	for tick in range(1, preview + roundi(HORIZONS[1] * Bank.FPS) + 1):
-		horizons.append(tick / Bank.FPS)
-	var forecast: PackedVector3Array = motor.forecast(reference.basis * speeds[0], _goal, horizons, _forward_limit, _facing)
-	var inverse := reference.affine_inverse()
-	var anchors := PackedVector3Array()
-	for anchor in plant_anchors:
-		anchors.append(inverse * anchor if anchor.is_finite() else Vector3.INF)
-	var path := PackedVector3Array([Vector3.ZERO])
-	var future := PackedVector3Array()
-	for point in forecast:
-		var local := inverse.basis * point
-		future.append((local - path[-1]) * Bank.FPS)
-		path.append(local)
-	var half_time := foot_fade * .5 * Bank.FPS
-	var end_time := foot_fade * Bank.FPS
-	var half_delta := _point_on_path(path, half_time)
-	var handoff_delta := _point_on_path(path, end_time)
-	var half_motion := future[int(half_time)]
-	var end_motion := future[int(end_time)]
-	var entry_pose := _continuation(layers, 0.) if not layers.is_empty() else pose
-	var half_pose := _continuation(layers, foot_fade * .5)
-	var end_pose := _continuation(layers, foot_fade)
-	var outgoing_contact := PackedVector2Array()
-	var intervals := ceili(foot_fade * Bank.FPS)
-	for i in range(intervals + 1):
-		var cursor := foot_fade * i / intervals
-		var contact := _continuation(layers, cursor)[11]
-		outgoing_contact.append(Vector2(contact.x, contact.y))
-	for key in keys:
-		if not (key.begins_with(prefix) or (both and "_Turn_" in key and "_180_" in key)):
-			continue
-		var rows: PackedVector3Array = bank.features[key]
-		var end := bank.count(key) - 1
-		var initial_yaw := rows[0].x
-		var final_yaw := rows[end * Bank.WIDTH].x
-		var arc := absf(final_yaw - initial_yaw)
-		var onset := 0
-		var last := 0
-		if turning:
-			while onset < end and absf(rows[onset * Bank.WIDTH].x - initial_yaw) < .05 * arc:
-				onset += 1
-			last = onset
-			while last < end and absf(rows[last * Bank.WIDTH].x - initial_yaw) < .20 * arc:
-				last += 1
-		else:
-			var approach_speed := rows[0].y
-			while onset < end and rows[onset * Bank.WIDTH].y > .95 * approach_speed:
-				onset += 1
-			last = onset
-			while last < end and rows[last * Bank.WIDTH].y > .50 * approach_speed:
-				last += 1
-		# Keep the approach and the first part of the recorded maneuver.
-		# Entering after that skips the stance that produces its brake or turn.
-		var first := maxi(0, onset - roundi(TURN_DURATION * Bank.FPS))
-		var tail := maxi(ceili(fade * Bank.FPS * 1.15), ceili(preview * 1.15) + 1)
-		var phase_cost := INF
-		var preferred_phase := -1
-		for j in range(first, mini(last, end - tail) + 1):
-			candidates += 1
-			var k := j * Bank.WIDTH
-			var sample_yaw := rows[k].x
-			var cost := .3 * (rows[k + 1] - query[1]).slide(Vector3.UP).length_squared()
-			cost += .08 * rows[k + 15].distance_squared_to(speeds[0])
-			if turning:
-				cost += .68 * (rows[k + 2] - query[2]).slide(Vector3.UP).length_squared()
-				cost += .45 * (1. - cos(rows[k + 2].y - query[2].y))
-				cost += .75 * (1. - cos(rows[k + 3].y - query[3].y))
-				cost += .75 * (1. - cos(final_yaw - sample_yaw - query[4].y))
-			var path_match := _support_path(rows, j, future, matching_steps, preview, half_time, end_time, reverse, interrupted)
-			# UE uses PSS_Stop with five times PSS_Default's trajectory weight.
-			# During a landing there is no stable incoming gait to preserve.
-			# The pivot must brake on the same step as the motor, or the
-			# supporting leg will run out of reach before its toe releases.
-			cost += path_match.x * (1. if turning and not landing else 5.)
-			var entry_cost := 0.
-			if not entry_pose.is_empty():
-				var half := path_match.y
-				var handoff := path_match.z
-				var half_warp := _turn_warp(rows, half, half_motion)
-				var end_warp := _turn_warp(rows, handoff, end_motion)
-				entry_cost = _foot_pose_cost(rows,j,entry_pose,_turn_warp(rows,j,speeds[0]))
-				cost += entry_cost
-				cost += .8 * _foot_pose_cost(rows, half, half_pose, half_warp)
-				cost += .25 * _foot_pose_cost(rows, handoff, end_pose, end_warp)
-				var plant := _support_at_fade(rows, j, half, handoff, outgoing_contact, foot_fade, anchors)
-				cost += _plant_cost(rows, half, half_pose, .5, half_delta, half_warp, anchors, plant.x)
-				cost += _plant_cost(rows, handoff, end_pose, 1., handoff_delta, end_warp, anchors, plant.y)
-			if refine_phase:
-				var blend_cost := cost-entry_cost*(1.-phase_entry_weight)
-				if blend_cost<phase_cost:
-					phase_cost = blend_cost
-					preferred_phase = j
-			if cost < best_cost:
-				best_cost = cost
-				refined_cost = INF
-				result = key
-				frame = j
-		# Keep the selected take and advance its push-off when the blended
-		# pose fits a later entry better.
-		if result==key and preferred_phase>frame:
-			frame = preferred_phase
-			refined_cost = phase_cost
-	if is_finite(refined_cost):
-		best_cost = refined_cost
+		if key.begins_with(prefix):
+			eligible.append(key)
+	choose(eligible)
 	return not result.is_empty()
 
-func _reversal_after_corner(prefix: String, layers: Array) -> bool:
-	if not "_180" in prefix or layers.is_empty():
-		return false
-	var outgoing := layers[-1] as Playback.Sample
-	if not "_Turn_" in outgoing.key:
-		return false
-	var end := outgoing.rows[outgoing.end*Bank.WIDTH].x
-	var arc := absf(end-outgoing.rows[0].x)
-	var remaining := absf(end-outgoing.yaw)
-	# A completed corner still contributes feet during the reversal fade.
-	# Once its yaw is within the normal replant range, give the old pose
-	# less authority over the exact timing of the incoming step.
-	return arc<2.48 and remaining<=FootPlacement.UNPLANT_ANGLE*FootPlacement.REPLANT_RATIO
-
-func choose_slide(keys: PackedStringArray, layers: Array, fade: float) -> void:
+func choose_slide(keys: PackedStringArray, layers: Array, fade: float, first: int) -> void:
+	_db = {}
 	candidates = 0
+	pruned = 0
+	evaluated = 0
 	count += 1
+	search_serial += 1
+	search_database = active_database if not _db.is_empty() else ""
 	best_cost = INF
 	result = ""
 	var lead := _continuation(layers, 0.)
@@ -493,7 +461,8 @@ func choose_slide(keys: PackedStringArray, layers: Array, fade: float) -> void:
 	for key in keys:
 		var rows: PackedVector3Array = bank.features[key]
 		# The final running step before the player settles into the slide.
-		for i in range(14,20):
+		var begin := maxi(first,14) if first<20 else 14
+		for i in range(begin,20):
 			candidates += 1
 			var cost := _cost(rows, i * Bank.WIDTH, INF)
 			if not layers.is_empty():
@@ -528,7 +497,7 @@ func _slide_leg_pose(sample: Playback.Sample, cursor: float, age: float,
 	var b := mini(int(cursor)+1,sample.end)*sample.stride
 	var t := cursor-int(cursor)
 	var yaw := _sample(sample.rows,cursor,0).x
-	var root := Quaternion(Vector3.UP,sample.warp*.5-yaw)*sample.rotation(a).slerp(sample.rotation(b),t)
+	var root := Quaternion(Vector3.UP,sample.warp*settings.spine_share-yaw)*sample.rotation(a).slerp(sample.rotation(b),t)
 	for slot in _slide_bones.size():
 		var offset := _slide_bones[slot]*Bank.CHANNELS
 		var point := sample.point(a+offset).lerp(sample.point(b+offset),t)
@@ -630,41 +599,244 @@ func adjust_slide_entry_fade(player: Playback, remaining: float, dt: float) -> v
 			break
 	entry.fade = best_fade
 
-# Keep a short tail available to finish the blend after a match.
-func choose(keys: PackedStringArray, first := 0, last := 2147483647, tail := 17, support := -1) -> void:
-	candidates = 0
-	count += 1
-	var best := INF
-	result = ""
-	var has_support := false
-	for key in keys:
-		var rows: PackedVector3Array = bank.features[key]
-		var end := mini(bank.count(key)-1-tail,last)
-		for index in range(first,end+1):
-			candidates += 1
-			var k := index*Bank.WIDTH
-			# Preserve the new support during a weight transfer. Retain the
-			# usual pose ranking as a fallback if this group has no such phase.
-			var matches_support := support >= 0 and rows[k+11][support] > FootPlacement.PLANT_CONTACT
-			if matches_support and not has_support:
+# One actor owns one history. The same source sequence in two databases
+# has different pose indices. PoseJumpThresholdTime=(0,0) on both 5.9
+# anim nodes, so only visited poses are excluded, never adjacent frames.
+func track(key: String, cursor: float, group: String) -> void:
+	_playing_frame = -1
+	if not _schema or group.is_empty(): return
+	var name := active_database
+	if name.is_empty() or not name.ends_with("_"+group):
+		name = _playing_database
+	if name.is_empty() or not name.ends_with("_"+group): return
+	var db: Dictionary = _schema.databases[name]
+	if key not in db.clips: return
+	var index := roundi(cursor)
+	if index<0 or index>=bank.count(key): return
+	var metadata: Dictionary = _schema.metadata.get(key,{})
+	if not metadata.is_empty() and metadata.excluded[index]: return
+	_playing = key
+	_playing_frame = index
+	_playing_database = name
+	_record(name,key,index)
+
+func _record(database_name: String, key: String, index: int) -> void:
+	if _history_limit<=0. or (database_name.is_empty() and settings.repeat_penalty<=0.): return
+	var times: Dictionary = _recent.get_or_add(database_name+"/"+key,{})
+	times[index] = _clock
+
+func remember(key: String, cursor: float) -> void:
+	_record(active_database,key,roundi(cursor))
+
+func _penalty(times: Dictionary, index: int) -> float:
+	var age: float = _clock - times.get(index,-INF)
+	if age > _history_limit: return 0.
+	if not _db.is_empty(): return INF
+	return maxf(0.,settings.repeat_penalty) * (1.-smoothstep(0.,_history_limit,age))
+
+static func _distance_squared(box: Vector4, point: Vector3) -> float:
+	var x := point.x - clampf(point.x,box.x,box.z)
+	var z := point.z - clampf(point.z,box.y,box.w)
+	return x*x+z*z
+
+static func _score(rows: PackedVector3Array, frame_index: int, target: PackedVector3Array,
+		weights: PackedFloat64Array, cost: float, limit: float) -> float:
+	var offset := frame_index*Schema.WIDTH
+	for j in Schema.WIDTH:
+		if cost >= limit: break
+		cost += weights[j]*rows[offset+j].distance_squared_to(target[j])
+	return cost
+
+# Same contract as GaspPoseIndex.nearest: winner, tested, skipped, has support.
+static func _scan(rows: PackedVector3Array, target: PackedVector3Array, params: PackedFloat64Array,
+		boxes: PackedVector4Array) -> Vector4i:
+	const P := Schema.WIDTH
+	var cursor := int(params[P])
+	var end := int(params[P+1])
+	var stride := int(params[P+2])
+	var support := int(params[P+3])
+	var best := params[P+5]
+	var hit := Vector4i(-1,0,0,int(params[P+6]))
+	while cursor <= end:
+		var block := cursor / Bank.BLOCK
+		var stop := end+1
+		if not boxes.is_empty():
+			stop = mini(stop,(block+1)*Bank.BLOCK)
+			if is_finite(best) and (support < 0 or hit.w):
+				var bound := params[0]*_distance_squared(boxes[block*2],target[0])
+				bound += params[1]*_distance_squared(boxes[block*2+1],target[1])
+				if bound > best + .00001*(1.+absf(best)):
+					hit.z += stop-cursor
+					cursor = stop
+					continue
+		for index in range(cursor,stop,stride):
+			var cost := params[P+7+index] if params.size()>P+7 else 0.
+			if is_inf(cost): continue
+			var match_leg := support >= 0 and rows[index*P+13][support] > params[P+4]
+			if match_leg and not hit.w:
 				best = INF
-				has_support = true
-			elif has_support and not matches_support:
+				hit.w = 1
+			elif hit.w and not match_leg:
 				continue
-			var cost := _cost(rows,k,best)
+			hit.y += 1
+			cost = _score(rows,index,target,params,cost,best)
 			if cost < best:
 				best = cost
-				result = key
-				frame = index
-	best_cost = best
-	assert(result != "", "Empty pose search window")
+				hit.x = index
+		cursor = stop
+	return hit
 
-# Compare the continuation with other samples of the current gait. Preserve
-# continuity on minor trajectory changes and at a clean loop seam.
-func improve(key: String, cursor: int, candidates_in: PackedStringArray) -> bool:
-	var rows: PackedVector3Array = bank.features[key]
-	var cost := _cost(rows,cursor*Bank.WIDTH,INF)
-	if cost<.35: return false
-	choose(candidates_in)
-	if result==key and absi(frame-cursor)<9: return false
-	return best_cost+.28<cost*.67
+func _rows(key: String) -> PackedVector3Array:
+	if _db.get("schema")=="PSS_Jump" and _schema.jump_rows.has(key): return _schema.jump_rows[key]
+	if _db.get("schema")=="PSS_Idle" and _schema.idle_rows.has(key): return _schema.idle_rows[key]
+	if _schema and _schema.ground_rows.has(key): return _schema.ground_rows[key]
+	var axes: PackedVector3Array
+	if _schema: axes = _schema.pelvis_axes.get(key,PackedVector3Array())
+	return bank.indexed_rows(key,axes)
+
+func _metadata(key: String) -> Dictionary:
+	if _db.is_empty() or key not in _db.clips: return {}
+	return _schema.metadata.get(key,{})
+
+func _asset_bias(key: String) -> float:
+	if _db.is_empty(): return 0.
+	return _db.bias + (_db.loop if _metadata(key).get("loop",false) else 0.)
+
+func choose(keys: PackedStringArray, first := 0, last := 2147483647, tail := 17, support := -1, reselect := false, recovery := false) -> void:
+	pruned = 0
+	evaluated = 0
+	count += 1
+	search_serial += 1
+	search_database = active_database if not _db.is_empty() else ""
+	best_cost = INF
+	result = ""
+	var has_support := 0
+	# UE Sparse is its own database. Downsampling it a second time would
+	# change the selected frame and skip short admissible windows.
+	var stride := maxi(1,settings.sparse_stride) if _db.is_empty() and sparse and reselect and support < 0 else 1
+	var target := _vectors()
+	var weights := _weights(recovery)
+	for key in keys:
+		var meta := {} if recovery else _metadata(key)
+		var end := mini(bank.count(key)-1-(tail if meta.is_empty() else 0),last)
+		if end < first: continue
+		var rows := _rows(key)
+		var recent: Dictionary = _recent.get(active_database+"/"+key,{}) if reselect else {}
+		# A cost override can be negative, invalidating a distance-only lower bound.
+		var bounded: bool = settings.use_bounds and _db.get("schema")!="PSS_Jump" and end-first >= Bank.BLOCK and stride == 1 and (meta.is_empty() or meta.modify.is_empty())
+		var boxes := PackedVector4Array()
+		if bounded:
+			boxes = _schema.ground_bounds[key] if _schema and _schema.ground_bounds.has(key) else bank.bounds(key)
+		var params := weights.duplicate()
+		# Compare bounds against the remaining distance budget. A negative
+		# asset bias must never cause us to prune a potentially better block.
+		var bias := 0. if recovery else _asset_bias(key)
+		params.append_array([first,end,stride,support,FootPlacement.PLANT_CONTACT,best_cost-bias,has_support])
+		if not recent.is_empty() or not meta.is_empty():
+			params.resize(Schema.WIDTH+7+bank.count(key))
+			if not meta.is_empty():
+				var excluded: PackedByteArray = meta.excluded
+				var blocked: PackedByteArray = meta.blocked
+				var modified: Dictionary = meta.modify
+				for idx in range(first,end+1):
+					if excluded[idx] or blocked[idx]:
+						params[Schema.WIDTH+7+idx] = INF
+					elif modified.has(idx):
+						params[Schema.WIDTH+7+idx] = modified[idx]-_db.bias
+			for idx in recent: params[Schema.WIDTH+7+idx] += _penalty(recent,idx)
+		var hit := Vector4i(-2,0,0,0)
+		if settings.use_native and native_available:
+			hit = ClassDB.class_call_static(NATIVE,&"nearest",rows,target,params,boxes)
+			if hit.x == -2:
+				native_rejections += 1
+			else:
+				native_calls += 1
+		if hit.x == -2:
+			hit = _scan(rows,target,params,boxes)
+		has_support = hit.w
+		evaluated += hit.y
+		pruned += hit.z
+		if hit.x >= 0:
+			frame = hit.x
+			result = key
+			var penalty := params[Schema.WIDTH+7+frame] if params.size()>Schema.WIDTH+7 else 0.
+			best_cost = _score(rows,frame,target,weights,penalty,INF)+bias
+	candidates = evaluated + pruned
+	assert(result != "" or reselect or not _db.is_empty(), "Empty pose search window")
+
+# SearchThrottleTime is zero on both imported animation nodes. During a
+# continuation the chooser has already admitted the active database. Keep
+# the exact source identity even if the actor crosses an LOD boundary.
+func update_match(key: String, cursor: float, group: String, group_next := "", rate := 1.) -> bool:
+	if not _schema or _playing_database.is_empty() or _playing!=key or group.is_empty(): return false
+	if not _playing_database.ends_with("_"+group): return false
+	var db: Dictionary = _schema.databases[_playing_database]
+	if key not in db.clips: return false
+	var options: PackedStringArray = db.clips
+	if group.ends_with("_Stops"):
+		# UE re-evaluates the chooser at the live capsule speed. A stop
+		# can keep its continuing pose after its database falls below the
+		# chooser's speed range, but may no longer enter a new stop pose.
+		database(group)
+		if _db.is_empty():
+			options = PackedStringArray()
+	active_database = _playing_database
+	_db = db
+	# UE updates the sequence clock before looking up the continuing
+	# asset pose. In Godot the player evaluates only after this search.
+	var meta: Dictionary = _schema.metadata[key]
+	var index := roundi(cursor+_delta*Bank.FPS*rate)
+	if meta.loop: index = posmod(index,bank.count(key))
+	index = clampi(index,0,bank.count(key)-1)
+	_playing_frame = -1 if meta.excluded[index] else index
+	return improve(key,index,options,group_next)
+
+# Disabled reselection applies to the playing asset only. Its continuation
+# is still eligible. Never starve a mandatory entry, jump or support transfer.
+func improve(key: String, cursor: int, candidates_in: PackedStringArray, group_next := "") -> bool:
+	var metadata := _metadata(key)
+	var cost := _score(_rows(key),cursor,_vectors(),_weights(),0.,INF)+_asset_bias(key)
+	if not metadata.is_empty() and metadata.modify.has(cursor):
+		cost += metadata.modify[cursor]-_db.bias
+	var source := active_database
+	var options := candidates_in
+	var bias := -settings.continuation_bias
+	var ratio := settings.change_ratio
+	if not _db.is_empty():
+		bias = _db.continuing if metadata.is_empty() else metadata.continuing.get(cursor,_db.continuing)
+		ratio = 1.
+		# The previous pose is scored with its source profile. New poses
+		# use the databases selected by the current chooser context.
+		if not group_next.is_empty() and not source.ends_with("_"+group_next):
+			if bank.groups.has(group_next):
+				var selected := database(group_next)
+				if not _db.is_empty():
+					options = selected
+				else:
+					active_database = source
+					_db = _schema.databases[source]
+		if active_database == source and key in _db.locked:
+			options = candidates_in.duplicate()
+			if key in options: options.remove_at(options.find(key))
+			if options.is_empty():
+				search_serial += 1
+				search_database = active_database
+				best_cost = cost+bias
+				result = key
+				frame = cursor
+				candidates = 0
+				return false
+	elif cost < .35:
+		return false
+	choose(options,0,2147483647,17,-1,true)
+	if not metadata.is_empty() and metadata.excluded[cursor]: return not result.is_empty()
+	if not result.is_empty() and best_cost < cost*ratio+bias:
+		return result!=key or frame!=cursor
+	if active_database!=source and not source.is_empty():
+		active_database = source
+		search_database = source
+		_db = _schema.databases[source]
+	result = key
+	frame = cursor
+	best_cost = cost+bias
+	return false

@@ -67,6 +67,9 @@ class Leg:
 	var source_height := 0.
 	var authored_extension := 0.
 	var previous_ball := Vector3.INF
+	var previous_ankle := Vector3.INF
+	var release_lift := 0.
+	var heel_height := 0.
 	var twist := 0.
 	var offset := Spring.new()
 	var swing_offset := Spring.new()
@@ -83,6 +86,7 @@ class Leg:
 		ball = rig.find_bone("ball_" + side)
 		# UEFN bind poses are Z-up before playback converts the root.
 		ball_height = absf(rig.get_bone_global_rest(ball).origin.z - rig.get_bone_global_rest(rig.find_bone("root")).origin.z)
+		heel_height = absf(rig.get_bone_global_rest(ankle).origin.z - rig.get_bone_global_rest(rig.find_bone("root")).origin.z)
 		ik_foot = rig.find_bone("ik_foot_" + side)
 
 	func reset() -> void:
@@ -95,6 +99,8 @@ class Leg:
 		fully_unaligned = true
 		can_reach = false
 		previous_ball = Vector3.INF
+		previous_ankle = Vector3.INF
+		release_lift = 0.
 		twist = 0.
 		offset.reset()
 		swing_offset.reset()
@@ -109,8 +115,11 @@ var lift := 0.
 # Enable only for poses that need model-specific swing clearance.
 var avoid_shoe_overlap := false
 var landing_transfer := false
+var allow_pinning := true
 # Optional floor constraint for the skinned heel and toe during contact.
 var ground_contact_soles := false
+var release_control := true
+var _braking := false
 # Radii of the capsules around each boot and the lower leg, in metres.
 var shoe_radius := 0.076
 var shin_radius := .046
@@ -252,7 +261,7 @@ func _place(leg: Leg, contact: float, strength: float, base: Vector3,
 	var replant := STOP_REPLANT_RATIO if stopping else REPLANT_RATIO
 	var wanted := leg.wants_plant
 	var previous := leg.aligned
-	leg.wants_plant = strength > 0. and contact > PLANT_CONTACT and leg.source_height < PLANT_HEIGHT
+	leg.wants_plant = allow_pinning and strength > 0. and contact > PLANT_CONTACT and leg.source_height < PLANT_HEIGHT
 	var gap := (previous.origin - leg.input.origin).slide(Vector3.UP).length()
 	if not leg.wants_plant:
 		leg.planted = false
@@ -267,7 +276,7 @@ func _place(leg: Leg, contact: float, strength: float, base: Vector3,
 	# During the landing blend the input ankle can be far from the
 	# support we just solved. Measure reach to the ball from the hip
 	# instead of rejecting a valid plant on the animated ankle gap.
-	if landing_transfer and leg.previous_ball.is_finite() and strength > 0.:
+	if allow_pinning and landing_transfer and leg.previous_ball.is_finite() and strength > 0.:
 		var low := leg.plane.distance_to(leg.previous_ball) < .08
 		var loaded := contact >= (.55 if leg.planted else .85)
 		if low and loaded and leg.source_height < PLANT_HEIGHT:
@@ -516,6 +525,40 @@ func _transfer_support(leg: Leg, dt: float) -> void:
 		var height := leg.plane.distance_to(leg.goal * leg.foot_to_ball)
 		leg.goal.origin.y += maxf(0.,leg.toe_clearance-height)
 
+# When both clips unload a support the IK target can move at run speed
+# while the sole is still at floor height. Follow the lower end of the
+# rocker (heel or ball), not the rotating ankle alone. Loaded shoes lose
+# tangential speed; free shoes clear the floor as the other leg takes over.
+func _release(leg: Leg, dt: float, strength: float) -> void:
+	if leg.planted or not leg.on_surface or not leg.previous_ankle.is_finite() or landing_transfer:
+		leg.release_lift = 0.
+		return
+	var plane := leg.surface
+	var toe := leg.goal * leg.foot_to_ball
+	var heel_height := plane.distance_to(leg.goal.origin) - leg.heel_height
+	var toe_height := plane.distance_to(toe) - leg.ball_height
+	var ball_share := smoothstep(-.035,.035,heel_height-toe_height)
+	var motion := (leg.goal.origin-leg.previous_ankle).lerp(toe-leg.previous_ball,ball_share).slide(plane.normal)
+	var speed := motion.length()/maxf(dt,.00001)
+	var contact_load := smoothstep(.10,.85,leg.alignment)
+	var clearance := minf(heel_height,toe_height)
+	var near := 1.-smoothstep(.005,.065,clearance)
+	var other := legs[1] if leg == legs[0] else legs[0]
+	var support := smoothstep(.2,.8,other.alignment)
+	var free := maxf(support,1.-contact_load)
+	var target_lift := .043 * free * smoothstep(.6,2.7,speed) if _braking or avoid_shoe_overlap else 0.
+	leg.release_lift = move_toward(leg.release_lift,target_lift,dt*1.25)
+	# A brief brake can skid. Do not anchor the trailing leg after the
+	# contact curve ends or pull it back across the supporting leg.
+	var drag := near * contact_load * (1.-.7*support) * (1.-exp(-48.*dt))
+	# Do not stack a second lock on an already extended release spring.
+	# Let the captured swing catch up before the toe runs out of reach.
+	var gap := (leg.previous_ball-leg.input*leg.foot_to_ball).slide(plane.normal).length()
+	var radius := STOP_UNPLANT_RADIUS if _braking else UNPLANT_RADIUS
+	drag *= 1.-smoothstep(.2*radius,radius,gap)
+	leg.goal.origin -= motion.limit_length(.08)*drag*strength
+	leg.goal.origin += plane.normal * clampf(leg.release_lift-clearance,0.,.045)*strength
+
 func _solve(leg: Leg, strength: float, dt: float, support: Leg = null) -> void:
 	var hip := _world(leg.thigh)
 	var knee := _world(leg.calf)
@@ -523,6 +566,8 @@ func _solve(leg: Leg, strength: float, dt: float, support: Leg = null) -> void:
 	var chain := hip.origin.distance_to(knee.origin) + knee.origin.distance_to(foot.origin)
 	if landing_transfer or avoid_shoe_overlap or leg.toe_clearance > 0.:
 		_transfer_support(leg, dt)
+	if release_control and (_braking or avoid_shoe_overlap or leg.release_lift > 0.):
+		_release(leg,dt,strength)
 	_limit_target(leg, hip.origin, chain)
 	var before_separation := leg.goal.origin
 	if support and strength > .75 and not leg.planted and leg.alignment < CLEARANCE_SWING_MAX:
@@ -609,6 +654,7 @@ func resolve(base: Vector3, features: PackedVector3Array, grounded: bool, stoppi
 		_pelvis_offset.reset()
 		_height_center = NAN
 		lift = 0.
+	_braking = stopping
 	_last = base
 	if not grounded:
 		return
@@ -654,3 +700,4 @@ func resolve(base: Vector3, features: PackedVector3Array, grounded: bool, stoppi
 			obstacle = support
 		_solve(leg, 1. - clampf(features[14][i], 0., 1.), dt, obstacle)
 		leg.previous_ball = _world(leg.ball).origin
+		leg.previous_ankle = _world(leg.ankle).origin

@@ -1,4 +1,4 @@
-"""Export a local inventory and reference data from a disposable UE 5.7 project."""
+"""Export a local inventory and reference data from a disposable UE 5.9 project."""
 import json
 from pathlib import Path
 import re
@@ -25,9 +25,12 @@ def export():
     assets = sorted((str(a.package_name), str(a.asset_class_path.asset_name))
                     for a in registry.get_assets_by_path("/Game", recursive=True)
                     if str(a.package_name).split("/")[2] in {"Audio","Blueprints","Characters","Input","Levels","MetaHumans","Misc","Widgets"}
-                    and (str(a.asset_class_path.asset_name)!="World" or str(a.package_name).split("/")[-1] in ("DefaultLevel","NPCLevel"))
+                    and (str(a.asset_class_path.asset_name)!="World" or str(a.package_name).split("/")[-1] in ("DefaultLevel","NPCLevel","RagdollLevel","LookAtPOI_Level"))
                     and not str(a.package_name).endswith("/TargetDummy"))
     (OUT / "inventory.json").write_text(json.dumps(assets, indent=1))
+    skeleton = ue.load_asset("/Game/Characters/UEFN_Mannequin/Meshes/SK_UEFN_Mannequin")
+    if not dump(skeleton, "SK_UEFN_Mannequin"):
+        raise RuntimeError("Cannot export UEFN blend profiles")
     blueprints = []
     errors = []
     for path, kind in sorted(assets, key=lambda a: "CameraRig" not in a[0]):

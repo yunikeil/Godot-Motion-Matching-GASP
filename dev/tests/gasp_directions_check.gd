@@ -1,8 +1,9 @@
 extends "res://dev/tests/gasp_test.gd"
-const Reference = preload("res://dev/tests/fixtures/directions_57.json")
+const Reference = preload("res://dev/tests/fixtures/directions_59.json")
 
 func test():
 	var lab = preload("res://scenes/demos/default_level.tscn").instantiate()
+	lab.start_mover = false
 	root.add_child(lab)
 	await frames(36)
 	var w = lab.walker
@@ -31,7 +32,8 @@ func test():
 		w.reset_momentum()
 		w.traveller.orbit.reset(0.,-.18)
 		body.normal_run = i<8 or i>=16
-		cmd.crouch = row[3].begins_with("Crouch")
+		cmd.crouch = i>=16
+		check(row[3].begins_with(["Run_", "Walk_", "Crouch_"][i/8]),"Unexpected reference gait")
 		await frames(28)
 		cmd.axis = Vector2.UP.rotated((i%8)*PI/4.)
 		await frames(74)
@@ -54,7 +56,7 @@ func test():
 	cmd.axis = Vector2.UP
 	await frames(150)
 	check(body.controller.state == "Loop" and body.controller.player.current.key.begins_with("Run_Loop_F"), "Held forward did not reach run loop")
-	print("UE 5.7 24 trials, peak error ",worst," m/s, exact start ",same_start,", stop ",same_stop)
+	print("UE 5.9 24 trials, peak error ",worst," m/s, exact start ",same_start,", stop ",same_stop)
 	check(mouse==Input.mouse_mode,"Mouse capture")
 	lab.queue_free()
 	await frames(3)

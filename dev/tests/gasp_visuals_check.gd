@@ -2,6 +2,9 @@ extends "res://dev/tests/gasp_test.gd"
 
 const Visuals := preload("res://integrations/gasp_visuals.gd")
 
+# UE 5.9 Simple mesh skin clusters differ between characters.
+const BINDS := {"Manny": 74, "Quinn": 70}
+
 func test() -> void:
 	var lab = preload("res://scenes/demos/default_level.tscn").instantiate()
 	root.add_child(lab)
@@ -25,9 +28,10 @@ func test() -> void:
 			visible_meshes += 1
 			check(mesh.get_node(mesh.skeleton) == rig,"Visible mesh skin lost its skeleton")
 			if label != "UEFN Mannequin":
-				check(mesh.name == label and mesh.skin.get_bind_count() == 89, "Wrong alternate skin")
+				check(mesh.name == label and mesh.skin.get_bind_count() == BINDS[label], "Wrong alternate skin")
 				for bind in mesh.skin.get_bind_count():
 					check(rig.find_bone(mesh.skin.get_bind_name(bind)) >= 0,"Unmapped skin bone")
+					check(mesh.skin.get_bind_pose(bind).is_finite(),"Invalid inverse bind transform")
 		check(visible_meshes == 1, "Missing or overlapping skins")
 		await frames(4)
 	press(KEY_W,true)

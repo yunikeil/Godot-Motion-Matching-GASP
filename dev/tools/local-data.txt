@@ -4,10 +4,14 @@ dev/tools/parkour_height.json
 mechanics/character/full_body/clips_0.res
 mechanics/character/full_body/clips_1.res
 mechanics/character/full_body/interactions.res
+mechanics/character/full_body/graph.json
 mechanics/character/full_body/library.json
 mechanics/character/full_body/library.res
+mechanics/character/full_body/mover_schema.res
 mechanics/character/full_body/neutral.res
+mechanics/character/full_body/pairs.res
 mechanics/character/full_body/performer.scn
+mechanics/character/full_body/pose_schema.res
 mechanics/character/full_body/running_lean.res
 mechanics/character/full_body/traversal.res
 mechanics/character/full_body/traversal_cmc.json
@@ -16,3 +20,4 @@ scenes/demos/bench.res
 scenes/demos/course_layout.json
 scenes/demos/npc_level.json
 scenes/demos/parkour_landscape.scn
+scenes/demos/ragdoll_layout.json

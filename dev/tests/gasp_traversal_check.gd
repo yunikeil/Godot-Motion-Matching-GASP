@@ -2,6 +2,7 @@ extends "res://dev/tests/gasp_test.gd"
 
 func test():
 	var lab = preload("res://scenes/demos/default_level.tscn").instantiate()
+	lab.start_mover = false
 	root.add_child(lab)
 	await frames(32)
 	lab.set_physics_process(false)

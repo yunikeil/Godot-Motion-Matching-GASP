@@ -1,10 +1,12 @@
 extends "res://dev/tests/gasp_test.gd"
 
-# Unreal 5.7 SandboxCharacter_CMC, fixed 60 Hz. The recorded yaw is the
+# Unreal 5.9 SandboxCharacter_CMC, fixed 60 Hz. The recorded yaw is the
 # input to the orbit, never a correction to the character or its velocity.
 func trial(armed: bool, mirror: bool) -> void:
 	var lab = load("res://scenes/demos/default_level.tscn").instantiate()
+	lab.start_mover = false
 	var body = lab.get_node("FullBody")
+	body.strafing = false
 	root.add_child(lab)
 	await frames(32)
 	lab.set_physics_process(false)
@@ -20,7 +22,7 @@ func trial(armed: bool, mirror: bool) -> void:
 	command.axis = Vector2.UP
 	command.sprint = true
 	if armed: lab.gear.loadout.select(&"carbine")
-	var source := FileAccess.open("res://dev/tests/fixtures/orbit_57.txt",FileAccess.READ)
+	var source := FileAccess.open("res://dev/tests/fixtures/orbit_59.txt",FileAccess.READ)
 	if not source or not body.controller:
 		check(false,"Missing UE orbit capture or GASP controller")
 		lab.queue_free()

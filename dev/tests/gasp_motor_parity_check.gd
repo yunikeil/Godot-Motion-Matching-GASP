@@ -25,9 +25,9 @@ func _initialize() -> void:
 	quit(1 if failed else 0)
 
 func check_reference_route() -> void:
-	var file := FileAccess.open("res://dev/tests/fixtures/cmc_57.txt", FileAccess.READ)
+	var file := FileAccess.open("res://dev/tests/fixtures/cmc_59.txt", FileAccess.READ)
 	if not file:
-		check(false, "Missing measured UE 5.7 CMC route")
+		check(false, "Missing measured UE 5.9 CMC route")
 		return
 	var input := RouteInput.new()
 	var velocity := Vector3.ZERO
@@ -38,7 +38,7 @@ func check_reference_route() -> void:
 		Routes.apply_reference(frame, input, input)
 		var sample := file.get_line().split_floats(",")
 		if sample.size() < 7:
-			check(false, "Invalid UE 5.7 CMC route row %d" % frame)
+			check(false, "Invalid UE 5.9 CMC route row %d" % frame)
 			return
 		var direction := Vector3(input.axis.x, 0., input.axis.y).normalized()
 		var gait := motor.run if input.normal_run else motor.walk
@@ -51,7 +51,7 @@ func check_reference_route() -> void:
 		position += velocity * STEP
 		max_velocity_error = maxf(max_velocity_error, velocity.distance_to(Vector3(sample[3], 0., sample[5])))
 		max_position_error = maxf(max_position_error, position.distance_to(Vector3(sample[0], 0., sample[2])))
-	print("UE 5.7 planar route maximum errors (m/s, m): ", max_velocity_error, ", ", max_position_error)
+	print("UE 5.9 planar route maximum errors (m/s, m): ", max_velocity_error, ", ", max_position_error)
 	check(max_velocity_error < .001 and max_position_error < .001, "Measured planar route diverged")
 
 func check_strafe() -> void:

@@ -9,7 +9,7 @@ func _initialize() -> void:
 	var width := int(source.columns)
 	var depth := int(source.rows)
 	var step := float(source.step)
-	if source.millimeters.size() != width*depth or step<=0.:
+	if width<2 or depth<2 or source.millimeters.size() != width*depth or step<=0.:
 		push_error("Incomplete landscape")
 		quit(1)
 		return

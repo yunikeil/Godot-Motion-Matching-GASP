@@ -1,4 +1,4 @@
-"""Run with UE 5.7 PythonScript commandlet against a private GASP project copy.
+"""Run with UE 5.9 PythonScript commandlet against a private GASP project copy.
 Only derived joint locations and foot contacts enter the local offline bake.
 """
 import json

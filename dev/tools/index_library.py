@@ -18,7 +18,7 @@ def build():
     extras = [name for name in names if name not in index]
     for name in extras:
         index[name] = ["library", name]
-    if set(names)!=set(index) or len(index)!=1374 or len(extras)!=491:
+    if not extras or set(names)!=set(index) or len(index)!=len(names):
         raise ValueError("Unexpected archive or duplicate names")
     Path(".godot/extras.json").write_text(json.dumps(extras))
     Path("mechanics/character/full_body/library.json").write_text(json.dumps(index,sort_keys=True,indent=1)+"\n")

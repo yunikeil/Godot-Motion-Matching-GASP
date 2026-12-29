@@ -1,6 +1,6 @@
 # Porting the Game Animation Sample to Godot
 
-[DefaultLevel](../scenes/demos/default_level.tscn) loads the obstacle course and a playable character with GASP controls. The animation player uses the UEFN skeleton for the source clips. See the [controls](../README.md#controls) and the [verification report](verification.md) for a comparison with Unreal Engine.
+[DefaultLevel](../scenes/demos/default_level.tscn) loads the obstacle course and a playable character with GASP controls. The animation player uses the UEFN skeleton for the source clips. See the [controls](../README.md#controls) and the [5.9 report](ue59-audit.md) for a comparison with Unreal Engine.
 
 ## Obstacle course
 
@@ -20,20 +20,22 @@ Follow the blue pads to run the routes in sequence or walk to a lane of your cho
 
 After catching a ledge, the character pulls up or moves over the edge. The current implementation does not support hanging in place or moving sideways along a ledge. Weapons stay holstered during traversal. The character draws the selected weapon again when the action ends.
 
-The route geometry comes from DefaultLevel in Epic Games’ Game Animation Sample 5.7. Godot supplies the materials, labels and pad visuals. The port omits Unreal Editor widgets.
+The route geometry comes from DefaultLevel in Epic Games’ Game Animation Sample 5.9. Godot supplies the materials, labels and pad visuals. The port omits Unreal Editor widgets.
 
 ### Things to try
 
 * **Ledge catches.** On route 05, jump across the gap. Hold Space or press it again near the far edge while airborne. Keep W and Shift held through the climb to resume sprinting.
 * **Animation library.** Press F4 and search for `Relaxed`, `Vault` or `Sprint`. Select a clip, then press Space outside the search field to pause or resume. Drag the slider to inspect individual frames. Hold the right mouse button and drag to orbit, or scroll to zoom. Press F4 again to return.
-* **NPC level.** Press F9, approach an empty bench seat and press E to sit. Press E again to stand up. F9 returns you to the course.
+* **NPC level.** Press F9, approach an empty bench seat and press E to sit. Press E again to stand up. Holster weapons with H and press F near a standing NPC to [shove or tackle](paired-actions.md). G selects a takedown. F6 changes the [ground surface](interactive-ground.md). F9 returns you to the course.
+
+* **Physics course.** Press F10 or step onto the physics pad. Try the narrow bridge beneath the pendulums, follow the moving platforms or jump in the translucent zero-gravity zone. K starts a fall. F1 returns to the main level.
 
 ### Adding traversal to another scene
 
 1. Give each obstacle its own static body and add it to the `traversable` group. Set the FullBody adapter’s `traversal_path` to the traversal bank.
 2. The [ledge probe](../mechanics/character/ledge_probe.gd) checks the surface, available hand space, obstacle depth, support on the far side and clearance for the character capsule.
 3. [Traversal](../mechanics/character/full_body/traversal.gd) selects a clip and aligns its root motion with the ledge. As in `AC_TraversalLogic.PerformTraversalAction`, the character temporarily ignores collisions with just the obstacle being traversed. The adapter restores collisions when the action ends or resets.
-4. On a drop, floor contact ends the fall. Pose search starts a fresh trajectory prediction after traversal and keeps the outgoing pose for blending.
+4. On a drop, floor contact ends the fall. The trajectory keeps the recorded approach and traversal when ordinary movement prediction resumes. The player also keeps the outgoing pose for blending.
 
 ## Green slope
 
@@ -69,22 +71,22 @@ See the [asset inventory](inventory.csv) for the mapping from Unreal packages to
 
 The [level script](../scenes/demos/default_level.gd) reads commands. The [FullBody adapter](../integrations/full_body_lab.gd) combines input with contact data. Sitting and traversal take priority over regular movement. Switching controllers on the ground clears the predicted trajectory and preserves the current velocity.
 
-1. [CMC](../mechanics/character/full_body/motor.gd) handles acceleration and braking. [Mover](../mechanics/character/full_body/mover.gd) keeps smoothed velocity and turning state for each character. Prediction uses a copy of that state.
+1. The default level starts with CMC. Press **N** on the ground to switch to Mover. [CMC](../mechanics/character/full_body/motor.gd) handles acceleration and braking. [Mover](../mechanics/character/full_body/mover.gd) keeps smoothed velocity and turning state for each character. Prediction uses a copy of that state.
 2. The [controller](../mechanics/character/full_body/controller.gd) selects a clip group for the current state. [Pose search](../mechanics/character/full_body/search.gd) compares candidates against the trajectory and current pose. The [player](../mechanics/character/full_body/playback.gd) reads the selected clips’ bone tracks and blends their poses.
 3. The [foot rig](../mechanics/character/full_body/foot_rig.gd) adjusts foot placement after blending. The [equipment adapter](../integrations/uefn_equipment.gd) uses the resulting transforms to position the hands and stock. The [camera](../integrations/gasp_camera.gd) and [audio](../integrations/gasp_foley.gd) run separately from contact detection.
 4. In [NPCLevel](../scenes/demos/npc_level.gd), each character maintains its own state. The [bench interaction](../mechanics/character/full_body/bench_action.gd) uses the approach side, offset and completion markers from the exported data.
 
 ## Rebuilding the data
 
-The Git checkout excludes [18 generated files](../dev/tools/local-data.txt). They contain the processed character models, motion, audio, benches, terrain and per-level data. Keep the original Unreal project and intermediate exports outside Git.
+The Git checkout excludes [23 generated files](../dev/tools/local-data.txt). They contain the processed character models, motion, audio, benches, terrain and per-level data. Keep the original Unreal project and intermediate exports outside Git.
 
-On Windows, start with [Install.cmd](../Install.cmd) and choose `GameAnimationSample.uproject` from the UE 5.7 sample. See the [setup guide](setup.md) for prerequisites and [restoring files from another Godot checkout](setup.md#restore-an-existing-installation).
+On Windows, start with [Install.cmd](../Install.cmd) and choose `GameAnimationSample.uproject` from the UE 5.9 sample. See the [setup guide](setup.md) for prerequisites and [restoring files from another Godot checkout](setup.md#restore-an-existing-installation).
 
 ### Manual conversion
 
 Use these steps when working on individual exporters. Use a disposable project copy because the export scripts switch maps.
 
-1. Enable `PythonScriptPlugin` in the Unreal project. Run [gasp_inventory.py](../dev/tools/gasp_inventory.py), then [gasp_sources.py](../dev/tools/gasp_sources.py). The scripts write the inventory, graph exports, scene descriptions and supporting data to `.godot/gasp_audit`. To recapture reference input, use `gasp_reference.py`, `gasp_strafe_reference.py` and `gasp_mover_reference.py` in [dev/tools](../dev/tools).
+1. Enable `PythonScriptPlugin` in the Unreal project. Run [gasp_inventory.py](../dev/tools/gasp_inventory.py), then [gasp_sources.py](../dev/tools/gasp_sources.py). The scripts write the inventory, graph exports, scene descriptions and supporting data to `.godot/gasp_audit`. Run `python dev/tools/bake_graph.py` in the Godot project to build both controller profiles. The neutral feature and packing steps below also build `pose_schema.res` from the exported databases, chooser tables and normalization sets. To recapture reference input, use `gasp_reference.py`, `gasp_strafe_reference.py` and `gasp_mover_reference.py` in [dev/tools](../dev/tools).
 2. Set `GASP_ARCHIVE` to an absolute output directory outside Git. Run [archive_gasp.py](../dev/tools/archive_gasp.py) in Unreal to export the FBX clips, JSON curves and `manifest.csv`. Keep that variable set for the Godot and Python steps. Set `NATIVE_MOTION` to the absolute path of the Godot project’s `.godot/native` directory and run [native_source.py](../dev/tools/native_source.py) in Unreal to export the mannequin, textures and Pose Search groups. Use `gasp_course.py` and `export_traversal.py` to prepare course geometry and traversal markers.
 3. From the project root, run Godot 4.8 with `--headless --script res://dev/tools/native_fbx.gd`. Then run `python dev/tools/native_features.py` with NumPy installed. Pack the main bank with `native_pack.gd`. Repeat the FBX and feature steps for traversal and interaction clips using `--traversal` and `--interactions`, respectively. Pass custom arguments to Godot after a separate `--` separator. Pack each set with `pack_traversal.gd` using the same flag.
 4. Once all three catalogs exist, run `python dev/tools/index_library.py`. For the remaining clips, repeat `native_fbx.gd`, `native_features.py` and `pack_traversal.gd` with `--library`. Run `python dev/tools/audit_catalog.py` to refresh the inventory.
@@ -94,6 +96,8 @@ Additional outputs are listed below. Run Python conversion scripts from the Godo
 
 | Local data | Generation step |
 | --- | --- |
+| Physics course | Run `export_ragdoll.py` in the 5.9 editor to collect component bounds, motion curves and destinations |
+| Paired actions | Follow the [repair steps](paired-actions.md#repair-the-local-bank) |
 | Obstacle dimensions and pads | Run `gasp_course.py` in Unreal, then `python dev/tools/course_layout.py dev/tools/layout.json` |
 | Traversal decisions | Run `python dev/tools/bake_traversal.py` after exporting traversal graphs and sampling the clips |
 | Running lean | Run `godot --headless --script res://dev/tools/native_lean.gd` |

@@ -10,9 +10,10 @@ const SAMPLE_COUNTS := {
 
 func _initialize() -> void:
 	var args := OS.get_cmdline_user_args()
-	var folder := args[0] if not args.is_empty() else "res://.godot/gasp_audit"
+	var folder := args[0] if not args.is_empty() and not args[0].begins_with("--") else "res://.godot/gasp_audit"
 	var files := DirAccess.get_files_at(folder)
 	var bank := Resource.new()
+	var total := 0
 	for category in SAMPLE_COUNTS:
 		var randomizer := AudioStreamRandomizer.new()
 		randomizer.playback_mode = AudioStreamRandomizer.PLAYBACK_RANDOM_NO_REPEATS
@@ -28,11 +29,13 @@ func _initialize() -> void:
 			source.resource_name = file.get_basename()
 			randomizer.add_stream(-1, source)
 		if randomizer.streams_count != SAMPLE_COUNTS[category]:
-			push_error("Incomplete GASP Foley category " + category)
+			push_error("GASP Foley %s has %d recordings, expected %d" % [category,randomizer.streams_count,SAMPLE_COUNTS[category]])
 			quit(1)
 			return
 		bank.set_meta(category, randomizer)
+		total += randomizer.streams_count
 	DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path(OUTPUT.get_base_dir()))
 	var result := ResourceSaver.save(bank, OUTPUT, ResourceSaver.FLAG_COMPRESS)
-	print("Packed 253 GASP 5.7 concrete sneaker recordings into 12 categories")
+	if result == OK:
+		print("Packed ",total," GASP 5.9 concrete sneaker recordings into ",SAMPLE_COUNTS.size()," categories")
 	quit(result)

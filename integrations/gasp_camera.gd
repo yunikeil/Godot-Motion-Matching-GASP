@@ -4,7 +4,7 @@ enum Style { CLOSE, MEDIUM, FAR }
 enum Mode { FREECAM, STRAFE, AIM }
 
 const LABELS := ["GASP Close", "GASP Medium", "GASP Far"]
-# UE 5.7 CameraRig_{Close,Medium,Far}_{Freecam,Strafe,Aim}. Order is camera-
+# UE 5.9 CameraRig_{Close,Medium,Far}_{Freecam,Strafe,Aim}. Order is camera-
 # local right, up and back in metres, then BoomArmOffset up in metres.
 const OFFSETS := [
 	[Vector4(.40, .30, 1.65, 1.20), Vector4(.40, .30, 1.40, 1.20), Vector4(.40, .30, .75, 1.20)],
@@ -12,6 +12,7 @@ const OFFSETS := [
 	[Vector4(.40, .50, 3.00, 1.00), Vector4(.60, .40, 2.50, 1.00), Vector4(.60, .40, 2.20, 1.00)],
 ]
 const POSITION_DAMPING := [20., 30., 0.]
+const RAGDOLL_OFFSET := Vector4(.20, 0., 3.50, .50)
 const LENS := [80., 80., 70.]
 const NEAR_PLANE := .02
 # The CMC GameplayCamera sits at CharacterMesh0: 86 cm capsule centre
@@ -24,6 +25,11 @@ const COLLISION_RELEASE := 10.
 const AIM_BLEND_TIME := .20
 const DEFAULT_BLEND_TIME := 1.
 
+# The level supplies an optional normalized framing request. It never
+# changes orbit input, world-space travel or the actor's aim.
+var action_framing: Callable
+var obstruction_mask := 1
+var _action := 0.
 var strafing := false
 var aim_requested := false
 var style := -1
@@ -106,15 +112,22 @@ func _physics_process(delta: float) -> void:
 		mode = Mode.STRAFE
 	_blend_framing(mode, cut, delta)
 	var frame: Basis = _traveller.orbit.view_basis(_traveller.glance)
+	var request: float = action_framing.call() if action_framing.is_valid() else 0.
+	_action = request if cut else lerpf(_action,request,1.-exp(-delta*(13. if request>_action else 7.)))
+	if _action < .0001: _action = 0.
 	var context := actor_position + Vector3.UP * CONTEXT_HEIGHT
-	var target_pivot := context + Vector3.UP * _offset.w
-	_update_pivot(target_pivot, 0. if style == Style.CLOSE else POSITION_DAMPING[mode], cut, delta)
+	var target_pivot := context + Vector3.UP * lerpf(_offset.w,RAGDOLL_OFFSET.w,_action)
+	var rate: float = 0. if style == Style.CLOSE else POSITION_DAMPING[mode]
+	_update_pivot(target_pivot, lerpf(rate,10.,_action), cut, delta)
 	var crouch_height: float = _actor.standing_height - _actor.capsule.height
 	var crouch_target := clampf(crouch_height / maxf(.01, _actor.crouch_drop), 0., 1.)
 	_crouch = crouch_target if cut else move_toward(_crouch, crouch_target, delta / AIM_BLEND_TIME)
 	var side := 1. if _right_shoulder else -1.
 	_shoulder = side if cut else move_toward(_shoulder, side, delta * 8.)
 	var desired := _damped_pivot + frame * Vector3(_offset.x * _shoulder, _offset.y - CROUCH_OFFSET * _crouch, _offset.z)
+	if _action>0.:
+		var wide := _damped_pivot + frame * Vector3(RAGDOLL_OFFSET.x*_shoulder,RAGDOLL_OFFSET.y,RAGDOLL_OFFSET.z)
+		desired = desired.lerp(wide,_action)
 	var safe_offset := Vector3(SAFE_OFFSET.x * _shoulder, SAFE_OFFSET.y, SAFE_OFFSET.z)
 	var safe := context + _actor.global_basis * safe_offset
 	var last_clearance := _clearance
@@ -125,7 +138,7 @@ func _physics_process(delta: float) -> void:
 		_previous = _sample
 	_camera.global_transform = _sample
 	# Unreal uses a 16:9 horizontal reference for these authored lens angles.
-	_camera.fov = rad_to_deg(2. * atan(tan(deg_to_rad(_fov * .5)) * (9. / 16.)))
+	_camera.fov = rad_to_deg(2. * atan(tan(deg_to_rad(lerpf(_fov,80.,_action) * .5)) * (9. / 16.)))
 	if not _camera.current:
 		_camera.make_current()
 	_cut = false
@@ -171,7 +184,7 @@ func _update_pivot(target: Vector3, rate: float, cut: bool, delta: float) -> voi
 	_last_pivot = target
 
 func _avoid_collision(safe: Vector3, desired: Vector3, cut: bool, delta: float) -> Vector3:
-	_probe.collision_mask = _actor.collision_mask
+	_probe.collision_mask = obstruction_mask
 	_probe.transform = Transform3D(Basis.IDENTITY, safe)
 	_probe.motion = desired - safe
 	var fraction := _actor.get_world_3d().direct_space_state.cast_motion(_probe)[0]

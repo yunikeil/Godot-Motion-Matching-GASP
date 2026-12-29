@@ -85,6 +85,7 @@ func running_turn(angle: float, duration: int):
 
 func test():
 	lab = preload("res://scenes/demos/default_level.tscn").instantiate()
+	lab.start_mover = false
 	root.add_child(lab)
 	await frames(36)
 	lab.set_physics_process(false)

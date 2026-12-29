@@ -22,8 +22,6 @@ var volume_db := DEFAULT_VOLUME_DB
 var _scuff_player: AudioStreamPlayer3D
 var _scuff_left := 0.
 var _scuff_level := 0.
-var _sample_id := 0
-var _sample_time := 0.
 var _slide_player: AudioStreamPlayer3D
 var _release_left := 0.
 var _slide_level := 0.
@@ -67,7 +65,7 @@ func _new_voice() -> AudioStreamPlayer3D:
 	return player
 
 func _physics_process(delta: float) -> void:
-	if not is_instance_valid(_body) or not _body.active or not _body.controller:
+	if not is_instance_valid(_body) or not _body.active or not _body.controller or _body.in_physics_action():
 		_update_slide(false, _last_position, delta)
 		_last_slide = false
 		_reset_scuff()
@@ -112,7 +110,7 @@ func _physics_process(delta: float) -> void:
 	_update_slide(grounded and sliding, position, delta)
 	_last_grounded = grounded
 	_last_slide = grounded and sliding
-	_update_scuff(controller.player.current, grounded and not sliding, delta)
+	_update_scuff(controller.player, grounded and not sliding, delta)
 	if grounded and not sliding:
 		_steps(contacts, controller.state, controller.group)
 
@@ -137,9 +135,8 @@ func _reset_scuff() -> void:
 	if _scuff_left > 0.:
 		_scuff_player.stop()
 		_scuff_left = 0.
-	_sample_id = 0
 
-func _update_scuff(clip, supported: bool, delta: float) -> void:
+func _update_scuff(player, supported: bool, delta: float) -> void:
 	# The source recordings can last almost a second. Only keep the shoe drag.
 	if _scuff_left > 0.:
 		_scuff_left = maxf(0., _scuff_left - delta)
@@ -149,22 +146,13 @@ func _update_scuff(clip, supported: bool, delta: float) -> void:
 			_scuff_player.stop()
 		elif _scuff_left < SCUFF_FADE:
 			_scuff_player.volume_db = _scuff_level + linear_to_db(_scuff_left / SCUFF_FADE)
-	if not supported or not clip:
-		_sample_id = 0
-		return
-	# Motion matching can enter the middle of a sequence. Only cross cues
-	# during continuous playback, never replay the skipped part on entry.
-	var time: float = clip.frame / Bank.FPS
-	var previous := _sample_time
-	var continuing: bool = _sample_id == clip.get_instance_id()
-	_sample_id = clip.get_instance_id()
-	_sample_time = time
-	if not continuing or time <= previous or _scuff_left > 0. or not SCUFFS.data.has(clip.key):
-		return
-	for cue in SCUFFS.data[clip.key]:
-		if cue[0] <= previous or cue[0] > time:
-			continue
-		var foot = _body.feet.legs[int(cue[1])]
+	# Register the real source event tracks once. A layer entering past a
+	# marker never fires it. Outgoing clips compete by contribution.
+	if player.notify_tracks.is_empty():
+		player.notify_tracks = SCUFFS.data
+	if not supported or _scuff_left > 0.: return
+	for cue in player.notifications:
+		var foot = _body.feet.legs[int(cue.payload[1])]
 		var ball: Vector3 = foot.previous_ball
 		if not foot.on_surface or not ball.is_finite() or absf(foot.surface.distance_to(ball)) > .09:
 			continue

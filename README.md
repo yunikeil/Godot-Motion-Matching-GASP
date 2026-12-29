@@ -1,15 +1,17 @@
 # Godot Motion Matching
 
-A third-person character controller written in GDScript for Godot 4.8. It adapts motion matching and parkour traversal from Epic Games’ [Game Animation Sample (GASP)](https://www.fab.com/listings/880e319a-a59e-4ed2-b268-b32dac7fa016) for Unreal Engine 5.7.
+A third-person character controller written in GDScript for Godot 4.8. It adapts motion matching and parkour traversal from Epic Games’ [Game Animation Sample (GASP)](https://www.fab.com/listings/880e319a-a59e-4ed2-b268-b32dac7fa016) for Unreal Engine 5.9.
 
-[Download the demo for Windows or Linux](https://github.com/yunikeil/Godot-Motion-Matching-GASP/releases/latest) · [Build from source](#build-from-source) · [Controls](#controls)
+**v0.2.0** is a source release for Windows x64. Setup generates the game data and builds the trajectory extension from your local Unreal Engine 5.9 installation.
+
+[Build v0.2.0 from source](#build-from-source) · [Download the v0.1.0 demo for Windows or Linux (UE 5.7)](https://github.com/yunikeil/Godot-Motion-Matching-GASP/releases/tag/v0.1.0) · [Changelog](CHANGELOG.md) · [Controls](#controls)
 
 ![Sprint, running hurdle and 180° turn at normal speed in Unreal Engine and Godot](docs/media/demo.gif)
 
 <details>
 <summary>Show all seven slow-motion comparisons</summary>
 
-Both engines receive the same timed movement commands at 60 Hz. Each engine chooses its own animation. Watch which foot takes the landing and how the character turns when input reverses. [Capture notes](docs/comparison.md)
+The Unreal Engine 5.9 sample and the Godot 4.8 port receive the same timed movement commands at 60 Hz. Each engine chooses its own animation. Watch which foot takes the landing and how the character turns when input reverses. [Capture notes](docs/comparison.md)
 
 **Sprint and stop · 0.5×**
 
@@ -41,15 +43,16 @@ Both engines receive the same timed movement commands at 60 Hz. Each engine choo
 
 </details>
 
-## Try the demo
+## Try v0.2.0
 
-Download one executable for your platform. It includes the game data. On Linux, run `chmod +x GASP-Godot.x86_64` before the first launch.
+Complete the [Windows setup](#build-from-source) to play the UE 5.9 port. For a prebuilt demo, download [v0.1.0](https://github.com/yunikeil/Godot-Motion-Matching-GASP/releases/tag/v0.1.0). On Linux, run `chmod +x GASP-Godot.x86_64` before launching it.
 
-Step onto the blue **01** pad to your left. Hold **W + Shift** and press **Space** just before the orange barrier. Press **P** to see the predicted path and **F7** to watch the selected animation change as you turn.
+Step onto the blue **01** pad to your left. Hold **W + Shift** and press **Space** just before the orange barrier. Press **P** to see the trajectory path and sample-facing arrows in 3D, including height in the air. Press **F7** to see the source animation name as you turn.
 
-- Switch between Character Movement Component (CMC) and Mover on the same course.
+- Start with Character Movement Component (CMC) and switch to Mover on the same course.
 - Vault walls, climb platforms and catch ledges across seven routes.
-- Browse 1,374 clips in the animation viewer or try seated interactions in the NPC level.
+- Browse 1,879 clips in the animation viewer or try seated interactions in the NPC level.
+- Try [paired takedowns and recovery](docs/paired-actions.md) on the NPC level. Press **F10** for pendulums, moving platforms and zero gravity. Switch between the grid, snow and mud to see [contact marks](docs/interactive-ground.md).
 
 [![Seven-route obstacle course](docs/preview.jpg)](docs/gasp-port.md#obstacle-course)
 
@@ -61,13 +64,13 @@ The [controller](mechanics/character/full_body/controller.gd) selects a group of
 
 ## Build from source
 
-**Windows setup** requires Unreal Engine 5.7, Godot 4.8, Python 3.10+ with pip and 12 GiB free on the temporary drive.
+**Windows x64 setup** requires Unreal Engine 5.9 with its engine source files installed, Godot 4.8, Python 3.10 or later with pip, and at least 12 GiB free on the temporary drive.
 
-1. Download [Game Animation Sample](https://www.fab.com/listings/880e319a-a59e-4ed2-b268-b32dac7fa016) in the Epic Games Launcher and create a local project for UE 5.7.
-2. Close the Godot project. Double-click [Install.cmd](Install.cmd) and select `GameAnimationSample.uproject`. The installer converts 1,374 animation clips and builds the models, levels and sounds. All 18 generated files stay local.
+1. Clone this repository or download and extract the [v0.2.0 source ZIP](https://github.com/yunikeil/Godot-Motion-Matching-GASP/archive/refs/tags/v0.2.0.zip). Create a local UE 5.9 project from Epic's [Game Animation Sample](https://www.fab.com/listings/880e319a-a59e-4ed2-b268-b32dac7fa016).
+2. Close the Godot project. Double-click [Install.cmd](Install.cmd) and select `GameAnimationSample.uproject` if prompted. The installer converts 1,879 animation clips, builds the models, levels and sounds, and compiles the trajectory extension from the installed Unreal source. The generated data and extension stay local.
 3. Launch [Run.cmd](Run.cmd), or open [project.godot](project.godot) in Godot and press **F5**. On later runs, go straight to this step.
 
-See the [setup guide](docs/setup.md) for custom editor paths, log files and restoring an existing installation.
+Setup uses local NumPy and Zig when available and can install them through pip. See the [setup guide](docs/setup.md) for custom editor paths, log files, and restoring an existing installation.
 
 ## Controls
 
@@ -87,14 +90,20 @@ Movement, weapons and camera controls appear at the bottom left. Character selec
 | M | Cycle through UEFN, Manny and Quinn |
 | F5 / V | Cycle camera presets / switch shoulders |
 | N | Switch between CMC and Mover while grounded |
-| F7 / P | Show the current clip / toggle the predicted path |
+| F7 / P | Show the source animation name / toggle 3D trajectory history and prediction |
 | R / J | Return to the start / teleport to the aim point if there is room |
 | F4 / F9 | Open the animation library / visit the NPC level |
-| E | Sit down or stand up in the NPC level |
+| F10 | Visit the physics course or return to DefaultLevel |
+| E | Sit or stand in NPC Level |
+| F / G | Shove or tackle at a run / takedown in NPC Level, empty hands |
+| K | Fall and recover, empty hands |
+| F6 | Cycle grid, snow and mud in NPC Level |
 | Esc / left mouse button | Release / recapture the cursor |
 | F1 / F11 | Return to the course / toggle fullscreen |
 
-[Course guide](docs/gasp-port.md#obstacle-course) · [Implementation](docs/gasp-port.md) · [Testing](docs/testing.md) · [Results and limitations](docs/verification.md)
+[Course guide](docs/gasp-port.md#obstacle-course) · [Implementation](docs/gasp-port.md) · [Motion tuning](docs/motion-lab.md) · [Testing](docs/testing.md) · [Results and limitations](docs/ue59-audit.md) · [Pose parity workflow](docs/pose-parity.md)
+
+Feel free to slop. Fork the project and experiment with your own controller, animation setup, or obstacle course.
 
 ## License
 

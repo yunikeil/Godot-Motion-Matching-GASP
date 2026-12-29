@@ -1,27 +1,99 @@
 """Bake UE CMC chooser rows, branch windows and notify times for the native bank."""
 import json
 import re
+import sys
+import tempfile
 from pathlib import Path
 
-import numpy as np
-from native_features import ARCHIVE, rotate, product
+from operator import itemgetter
 
-bones, parents = json.loads(Path(".godot/traversal/bones.json").read_text())
-attach = bones.index("attach")
-assert parents[attach] == 0
-bp = Path(".godot/traversal_bp")
 output = Path("mechanics/character/full_body/traversal_cmc.json")
+bp = Path(".godot/traversal_bp")
 FPS = 30
 VELOCITY_FPS = 60
-# Feature channels in PSS_Traversal_Chooser, after component stripping.
-# Unreal's distance and velocity channels use centimetres. The heading is unitless.
-channels = ((2, .5, 100), (2, 1., 100), (3, 15., 100), (3, 15., 1),
-            (3, 1., 100), (3, 1., 100), (1, .3, 100), (1, .3, 100))
 
 
 def src(name):
     raw = (bp / (name + ".t3d")).read_bytes()
     return raw.decode("utf-16" if raw.startswith((b"\xff\xfe", b"\xfe\xff")) else "utf-8-sig")
+
+
+def warp_windows(text):
+    modifiers = {}
+    sections = re.split(r'^   Begin Object Name="(AnimNotifyState_MotionWarping_\d+)"[^\n]*\n',
+                        text, flags=re.M)
+    for notify, block in zip(sections[1::2], sections[2::2], strict=True):
+        settings = block.partition("RootMotionModifier=")[0]
+        name = re.search(r'WarpTargetName="(.*?)"', settings)[1]
+        rotation = "bWarpRotation=False" not in settings
+        speed = re.search(r"WarpRotationTimeMultiplier=([0-9.]+)", settings)
+        modifiers[notify] = [name, float(speed[1]) if speed else 1.0, rotation]
+    windows = []
+    for line in text.splitlines():
+        if not line.strip().startswith("Notifies(") or 'NotifyName="MotionWarping"' not in line:
+            continue
+        duration, end = map(float, re.findall(r'(?:LinkValue|Duration)=([0-9.]+)', line)[:2])
+        notify = re.search(r"AnimNotifyState_MotionWarping_\d+", line)[0]
+        windows.append([round((end - duration) * FPS, 3), round(end * FPS, 3), *modifiers[notify]])
+    return sorted(windows, key=itemgetter(0))
+
+
+def write_data(data):
+    for group in data.values():
+        for row in group["rows"]:
+            windows = row["warp_windows"]
+            if not any(w[2] == "FrontLedge" for w in windows) or any(
+                not 0 <= start < end or target not in ("FrontLedge", "BackLedge", "BackFloor")
+                or multiplier <= 0 or not isinstance(warp_rotation, bool)
+                for start, end, target, multiplier, warp_rotation in windows
+            ):
+                raise ValueError(f'Invalid motion-warp windows for {row["key"]}')
+    contents = "{\n" + ",\n".join(
+        f'  "{kind}": {{\n    "weights": {json.dumps(group["weights"])},\n    "rows": [\n'
+        + ",\n".join("      " + json.dumps(row) for row in group["rows"]) + "\n    ]\n  }"
+        for kind, group in data.items()) + "\n}\n"
+    with tempfile.NamedTemporaryFile(dir=output.parent, delete=False, mode="w", encoding="utf-8", newline="\n") as dest:
+        temporary = Path(dest.name)
+        try:
+            dest.write(contents)
+        except OSError:
+            dest.close()
+            temporary.unlink(missing_ok=True)
+            raise
+    try:
+        temporary.replace(output)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+if "--warp-windows-only" in sys.argv:
+    if "--exports" in sys.argv:
+        bp = Path(sys.argv[sys.argv.index("--exports") + 1])
+    data = json.loads(output.read_text(encoding="utf-8"))
+    by_sequence = {}
+    for path in bp.glob("AM_M_Neutral_Traversal_*.t3d"):
+        text = src(path.stem)
+        key = re.search(r'AnimReference=.*?\.M_Neutral_Traversal_(\w+)', text)[1]
+        by_sequence[key] = warp_windows(text)
+    for group in data.values():
+        for row in group["rows"]:
+            row["warp_windows"] = by_sequence[row["key"]]
+    write_data(data)
+    raise SystemExit
+
+
+import numpy as np
+
+from native_features import ARCHIVE, rotate, product
+
+bones, parents = json.loads(Path(".godot/traversal/bones.json").read_text())
+attach = bones.index("attach")
+assert parents[attach] == 0
+# Feature channels in PSS_Traversal_Chooser, after component stripping.
+# Unreal's distance and velocity channels use centimetres. The heading is unitless.
+channels = ((2, .5, 100), (2, 1., 100), (3, 15., 100), (3, 15., 1),
+            (3, 1., 100), (3, 1., 100), (1, .3, 100), (1, .3, 100))
+
 
 
 def pose_features(samples, first, last):
@@ -91,7 +163,7 @@ def normalize_database(rows):
 def montage(name):
     text = src("AM_M_Neutral_Traversal_" + name)
     key = re.search(r'AnimReference=.*?\.M_Neutral_Traversal_(\w+)', text)[1]
-    result = {"key": key}
+    result = {"key": key, "warp_windows": warp_windows(text)}
     names = dict(re.findall(r'Begin Object Name="(AnimNotifyState_MotionWarping_\d+)".*?WarpTargetName="(.*?)"', text, re.S))
     curves = json.loads(next(ARCHIVE.rglob(f"M_Neutral_Traversal_{key}.json")).read_text())["curves"]
     back_distance = 0.
@@ -161,8 +233,4 @@ assert "HeavyLandSpeedThreshold=700.000000" in src("default_SandboxCharacter_CMC
 rows = dict(zip(("Hurdle", "Mantle", "Vault"), chooser(), strict=True))
 assert sum(map(len, rows.values())) == 34
 data = {kind: normalize_database(group) for kind, group in rows.items()}
-with output.open("w", encoding="utf-8", newline="\n") as dest:
-    dest.write("{\n" + ",\n".join(
-        f'  "{kind}": {{\n    "weights": {json.dumps(group["weights"])},\n    "rows": [\n'
-        + ",\n".join("      " + json.dumps(row) for row in group["rows"]) + "\n    ]\n  }"
-        for kind, group in data.items()) + "\n}\n")
+write_data(data)

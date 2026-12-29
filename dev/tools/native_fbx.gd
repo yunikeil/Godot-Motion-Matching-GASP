@@ -93,4 +93,4 @@ func _initialize():
 		count += 1
 		if count%100==0: print(count," sequences")
 	print("FBX samples ",count)
-	quit(0 if count==(more.size() if library else 26 if extras else (44 if traversal else 827)) else 1)
+	quit(0 if count==(more.size() if library else 74 if extras else (44 if traversal else 827)) else 1)

@@ -10,6 +10,7 @@ const MAX_DISTANCE := 7.5
 const RADIUS := .17
 const DEFAULT_DISTANCE := 3.04
 const DEFAULT_SHOULDER := .76
+var obstruction_mask := 1
 var yaw := 0.0
 var pitch := -.18
 var distance := DEFAULT_DISTANCE
@@ -198,7 +199,7 @@ func follow(actor: CharacterBody3D, glance: Vector2, focus_height: float, dt: fl
 	var lift := maxf(close_up * .16, smoothstep(-.18, .5, -frame.z.y) * .20)
 	_track_height(actor.global_position.y, actor.is_on_floor(), focus_height + lift, dt)
 	var focus := actor.global_position + Vector3.UP * _focus_y
-	_probe.collision_mask = actor.collision_mask
+	_probe.collision_mask = obstruction_mask
 	_probe.transform = Transform3D(Basis.IDENTITY, focus)
 	_shoulder_blend = move_toward(_shoulder_blend, _shoulder_target, 2. * dt / .30)
 	var boom := frame.z * _zoom + Vector3.UP * (_anchor_y - actor.global_position.y)

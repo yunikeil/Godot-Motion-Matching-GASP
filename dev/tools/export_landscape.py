@@ -1,10 +1,11 @@
-"""Run in the user's Unreal 5.7 sample via PythonScriptPlugin, on a disposable copy."""
+"""Run in the user's Unreal 5.9 sample via PythonScriptPlugin, on a disposable copy."""
 from pathlib import Path
 import json
 import unreal as ue
 
 dest = Path(__file__).parent
-ue.get_editor_subsystem(ue.LevelEditorSubsystem).load_level("/Game/Levels/DefaultLevel")
+if not ue.get_editor_subsystem(ue.LevelEditorSubsystem).load_level("/Game/Levels/DefaultLevel"):
+    raise RuntimeError("Unable to load GASP DefaultLevel")
 world = ue.get_editor_subsystem(ue.UnrealEditorSubsystem).get_editor_world()
 actors = ue.get_editor_subsystem(ue.EditorActorSubsystem).get_all_level_actors()
 land = next(a for a in actors if a.get_class().get_name()=="Landscape")
@@ -13,7 +14,7 @@ center, extent = land.get_actor_bounds(False)
 pitch = land.get_actor_scale3d()
 ignore = [a for a in actors if a!=land]
 def hit(x,y):
-    return ue.SystemLibrary.line_trace_single(world,ue.Vector(x,y,10000),ue.Vector(x,y,-10000),ue.TraceTypeQuery.TRACE_TYPE_QUERY1,False,ignore,ue.DrawDebugTrace.NONE,True)
+    return ue.SystemLibrary.line_trace_single(world,ue.Vector(x,y,10000),ue.Vector(x,y,-10000),ue.TraceTypeQuery.ECC_VISIBILITY,False,ignore,ue.DrawDebugTrace.NONE,True)
 # Sample the collision surface at the original 25 cm lattice. UE X maps
 # to -Z in Godot, UE Y maps to X. The PlayerStart height is capsule space.
 dx,dy = float(pitch.x),float(pitch.y)

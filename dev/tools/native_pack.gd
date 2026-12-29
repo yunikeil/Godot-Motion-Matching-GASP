@@ -4,15 +4,26 @@ const OUT := "res://mechanics/character/full_body/"
 const IN := "res://.godot/native/"
 const Bank = preload(OUT+"bank.gd")
 
+const SchemaPack = preload("native_schema_pack.gd")
+
 func _initialize():
-	var catalog: Dictionary = JSON.parse_string(FileAccess.get_file_as_string(IN+"catalog.json"))
-	var dense: Dictionary = JSON.parse_string(FileAccess.get_file_as_string(IN+"dense.json"))
+	var args := OS.get_cmdline_user_args()
+	if args.has("--schema-only"):
+		var path := args[args.find("--schema-only")+1]
+		quit(SchemaPack.build(load(OUT+"neutral.res"),path))
+		return
 	var bones := PackedStringArray(JSON.parse_string(FileAccess.get_file_as_string(IN+"bones.json"))[0])
-	if not OS.get_cmdline_user_args().has("--bank-only"):
+	if not SchemaPack.valid_tracks(bones):
+		push_error("Expected the UE 5.9 UEFN animation skeleton")
+		quit(ERR_INVALID_DATA)
+		return
+	if not args.has("--bank-only"):
 		skin(bones)
-	if OS.get_cmdline_user_args().has("--skin-only"):
+	if args.has("--skin-only"):
 		quit()
 		return
+	var catalog: Dictionary = JSON.parse_string(FileAccess.get_file_as_string(IN+"catalog.json"))
+	var dense: Dictionary = JSON.parse_string(FileAccess.get_file_as_string(IN+"dense.json"))
 	var bank := Bank.new()
 	bank.bones = bones
 	for label in dense:
@@ -27,8 +38,10 @@ func _initialize():
 		var raw := FileAccess.get_file_as_bytes(IN+"samples/"+key+".bin")
 		var info := FileAccess.get_file_as_bytes(IN+"search/"+key+".bin").to_vector3_array()
 		var name: String = key.trim_prefix("M_Neutral_")
-		assert(raw.size()==catalog[key][1]*bones.size()*28)
-		assert(info.size()==catalog[key][1]*Bank.WIDTH)
+		if raw.size()!=catalog[key][1]*bones.size()*Bank.CHANNELS*4 or info.size()!=catalog[key][1]*Bank.WIDTH:
+			push_error("Unexpected sample or feature width in "+key)
+			quit(ERR_INVALID_DATA)
+			return
 		frames += catalog[key][1]
 		bank.chunks[bank.features.size()%2].data[name] = raw.compress(FileAccess.COMPRESSION_ZSTD)
 		bank.features[name] = info
@@ -38,7 +51,7 @@ func _initialize():
 		assert(result==OK)
 		bank.chunks[i].take_over_path(OUT+"clips_%d.res"%i)
 	var error := ResourceSaver.save(bank,OUT+"neutral.res")
-	quit(error)
+	quit(SchemaPack.build(bank,IN+"pose_schema.json") if error==OK else error)
 
 func texture(file: String) -> Texture2D:
 	var img := Image.load_from_file(IN+file)

@@ -1,4 +1,4 @@
-"""Run with UE 5.7 Python on a scratch copy of the user's Game Animation Sample."""
+"""Run with UE 5.9 Python on a scratch copy of the user's Game Animation Sample."""
 import json
 from pathlib import Path
 import unreal as ue
@@ -11,7 +11,8 @@ def angles(r):
 
 def export():
     levels = ue.get_editor_subsystem(ue.LevelEditorSubsystem)
-    levels.load_level("/Game/Levels/DefaultLevel")
+    if not levels.load_level("/Game/Levels/DefaultLevel"):
+        raise RuntimeError("Unable to load GASP DefaultLevel")
     result = []
     for a in ue.get_editor_subsystem(ue.EditorActorSubsystem).get_all_level_actors():
         row = dict(name=a.get_actor_label(),kind=a.get_class().get_name(),
@@ -31,6 +32,12 @@ def export():
                 row[key] = str(a.get_editor_property(key))
             except Exception:
                 pass
+        # Actor indices are internal allocation details and may change between exports.
+        if row["kind"] == "Teleporter_Sender_C":
+            target = a.get_editor_property("Destination")
+            if not target or target.get_class().get_name() != "Teleporter_Destination_C":
+                raise ValueError(f"{row['name']} has no valid destination actor")
+            row["destination_label"] = target.get_actor_label()
         result.append(row)
     Path(__file__).with_name("layout.json").write_text(json.dumps(result),encoding="utf8")
 

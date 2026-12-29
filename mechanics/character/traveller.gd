@@ -54,7 +54,8 @@ func inspect_actor(observer: Camera3D) -> void:
 	_model.show()
 	observer.make_current()
 
-func reset_interpolation() -> void:
+func reset_interpolation(keep_view := false) -> void:
+	if keep_view: _last_position = walker.global_position
 	_history.reset()
 	orbit.cancel_turn()
 	orbit.arm = 0.

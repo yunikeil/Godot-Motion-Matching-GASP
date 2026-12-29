@@ -13,6 +13,7 @@ func check(ok: bool, message: String):
 # UE reference routes start walking with orientation driven by movement.
 func walking_level():
 	var level = load("res://scenes/demos/default_level.tscn").instantiate()
+	level.start_mover = false
 	var body = level.get_node("FullBody")
 	body.normal_run = false
 	body.strafing = false

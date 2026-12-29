@@ -44,13 +44,13 @@ func test():
 	await frames(24)
 	body = lab.get_node("FullBody")
 	check(body.active and body.actor.is_visible_in_tree() and lab.model.find_children("*","Skeleton3D",true,false).size()==1,"Wrong default rig")
-	check(body.rig.get_bone_count()==88 and body.bank.groups.size()==35,"Source skeleton or tables incomplete")
+	check(body.rig.get_bone_count()==91 and body.bank.groups.size()==35,"Source skeleton or tables incomplete")
 	var total := 0
 	for key in body.bank.features:
 		var samples: int = body.bank.count(key)
 		total += samples
-		check(body.bank.unpack(key).size()==samples*88*7,"Clip decode failed "+key)
-	check(body.bank.features.size()==827 and total==93334,"Incomplete corpus")
+		check(body.bank.unpack(key).size()==samples*body.bank.bones.size()*7,"Clip decode failed "+key)
+	check(body.bank.features.size()==827 and total==93329,"Incomplete corpus")
 	for group in body.bank.groups.values():
 		for key in group:
 			check(body.bank.features.has(key),"Missing entry "+key)

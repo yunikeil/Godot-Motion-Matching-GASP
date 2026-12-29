@@ -10,6 +10,8 @@ var visuals := {}
 var target := Vector3.ZERO
 var blocked := false
 var _walker
+var shot_query: Callable
+var hit_zone := ""
 var _query := PhysicsRayQueryParameters3D.new()
 
 
@@ -39,6 +41,7 @@ var _kick := 0.
 var _cooldown := 0.
 var _trigger := false
 var _hands_free := false
+signal struck(collider: Object, point: Vector3, direction: Vector3)
 signal fired(origin: Vector3, impact: Vector3)
 
 func attach(walker, model) -> void:
@@ -101,10 +104,14 @@ func _process(_dt: float) -> void:
 	if is_visible_in_tree():
 		_sync(0., Engine.get_physics_interpolation_fraction())
 
-func _trace(start: Vector3, end: Vector3) -> Vector3:
+func _trace(start: Vector3, end: Vector3, shot := false) -> Vector3:
+	_query.collision_mask = _walker.collision_mask
 	_query.from = start
 	_query.to = end
-	var hit := get_world_3d().direct_space_state.intersect_ray(_query)
+	var hit: Dictionary = shot_query.call(_query) if shot_query.is_valid() else get_world_3d().direct_space_state.intersect_ray(_query)
+	if shot:
+		hit_zone = hit.get("zone","")
+		if not hit.is_empty(): struck.emit(hit.collider,hit.position,(end-start).normalized())
 	return hit.get("position",end)
 
 func equip(spec: Item) -> bool:
@@ -371,4 +378,4 @@ func solve_native(dt: float) -> void:
 	if shoot and loadout.ready and focus > .98 and not blocked:
 		_cooldown = .16
 		_kick = .065 if long_gun else .105
-		fired.emit(tip,_trace(tip,tip-muzzle.basis.z*120.))
+		fired.emit(tip,_trace(tip,tip-muzzle.basis.z*120.,true))

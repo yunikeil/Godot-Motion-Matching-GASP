@@ -1,4 +1,4 @@
-"""Bake UE 5.7 Neutral samples into the three Godot movement resources.
+"""Bake UE 5.9 Neutral samples into the three Godot movement resources.
 
 Run export_gasp.py first. Only reads the local, private GASP_CACHE.
 The old BVH/ASF readers are not used. All dimensions below are metres.

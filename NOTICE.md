@@ -4,7 +4,7 @@ The [MIT License](LICENSE) covers the original source code in this repository, i
 
 ## Game Animation Sample
 
-This independent project adapts Epic Games’ [Game Animation Sample](https://www.fab.com/listings/880e319a-a59e-4ed2-b268-b32dac7fa016) for Unreal Engine 5.7. Epic Games has not endorsed this project.
+This independent project adapts Epic Games’ [Game Animation Sample](https://www.fab.com/listings/880e319a-a59e-4ed2-b268-b32dac7fa016) for Unreal Engine 5.9. Epic Games has not endorsed this project.
 
 The sample’s characters, motion, audio and environments remain subject to the applicable terms from Epic Games. This includes converted data embedded in the demo builds. The screenshots and comparison footage show the sample and the Godot adaptation. The code license grants no rights to those assets or trademarks.
 

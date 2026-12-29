@@ -1,6 +1,7 @@
-"""Build the Godot data from a local Game Animation Sample 5.7 project."""
+"""Build the Godot data from a local Game Animation Sample 5.9 project."""
 import argparse
 import json
+import math
 import os
 from pathlib import Path
 import shutil
@@ -14,11 +15,11 @@ FILES = (ROOT / "dev/tools/local-data.txt").read_text(encoding="utf-8").splitlin
 HIDDEN = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 
-def prepare_sample(source, dest):
+def prepare_sample(source, dest, version="5.9"):
     config = json.loads(source.read_text(encoding="utf-8-sig"))
-    if config.get("EngineAssociation") != "5.7":
-        raise ValueError("This installer expects the Unreal Engine 5.7 sample.")
-    for name in ("Levels/DefaultLevel.umap", "Levels/NPCLevel.umap",
+    if config.get("EngineAssociation") != version:
+        raise ValueError(f"This installer expects the Unreal Engine {version} sample.")
+    for name in ("Levels/DefaultLevel.umap", "Levels/NPCLevel.umap", "Levels/RagdollLevel.umap",
                  "Characters/UEFN_Mannequin/Animations"):
         if not (source.parent / "Content" / name).exists():
             raise ValueError(f"Missing sample content: {name}")
@@ -58,7 +59,7 @@ def export_sample(source, editor, work, env):
                 manifest = Path(env["GASP_ARCHIVE"]) / "manifest.csv"
                 if stage == "archive_gasp" and manifest.exists():
                     count = manifest.read_bytes().count(b"\n") - 1
-                    stage += f" ({max(0, count)}/1374)"
+                    stage += f" ({max(0, count)} clips)"
                 if stage and stage != last:
                     print("  " + stage, flush=True)
                     last = stage
@@ -86,7 +87,7 @@ def copy_tools(work):
 
 def environment(work):
     return dict(os.environ, GASP_ARCHIVE=str(work / "archive"),
-                NATIVE_MOTION=str(work / ".godot/native"), PYTHONDONTWRITEBYTECODE="1")
+                NATIVE_MOTION=str(work / ".godot/native"), PAIR_EXPORT=str(work / ".godot/pairs"), PYTHONDONTWRITEBYTECODE="1")
 
 
 def build(work, godot, env):
@@ -143,6 +144,11 @@ def build(work, godot, env):
         gd("tools/native_pack" if not flags else "tools/pack_traversal", *flags)
 
     print("Building the obstacle course, NPCs, audio and character models...", flush=True)
+    python("native_mover_schema", ".godot/native")
+    gd("tools/native_mover_schema")
+    python("bake_graph")
+    python("bake_pairs", str(work / ".godot/pairs"))
+    gd("tools/pack_pairs", "--source=" + str(work / ".godot/pairs"))
     python("course_layout", "dev/tools/layout.json")
     python("bake_traversal")
     python("bake_benches")
@@ -153,10 +159,6 @@ def build(work, godot, env):
 
     print("Validating generated files and decoding all clips...", flush=True)
     python("local_data")
-    # For a partial install, test the exact mix that will be on disk.
-    for name in FILES:
-        if (ROOT / name).is_file():
-            shutil.copyfile(ROOT / name, work / name)
     run(godot, "--headless", "--path", ".", "--import", "--", "--no-mouse-capture")
     gd("tests/gasp_library_check")
     run(godot, "--headless", "--path", ".", "--fixed-fps", "60",
@@ -172,9 +174,12 @@ def executable(override, defaults, label):
 
 def choose_project(path):
     if not path:
+        vault = Path(os.environ.get("ProgramData", "C:/ProgramData")) / "Epic/EpicGamesLauncher/VaultCache/GameAnimationSample_5.9/data/GameAnimationSample.uproject"
+        path = os.environ.get("GASP_SAMPLE_59") or (vault if vault.is_file() else None)
+    if not path:
         try:
             from tkinter.filedialog import askopenfilename
-            path = askopenfilename(title="Select Game Animation Sample 5.7",
+            path = askopenfilename(title="Select Game Animation Sample 5.9",
                                    filetypes=[("Unreal project", "*.uproject")])
         except ImportError:
             path = input("Path to GameAnimationSample.uproject: ").strip().strip('"')
@@ -201,40 +206,180 @@ def pending():
     return missing
 
 
-def install(work, missing):
-    # Exclusive creation also protects files added during the conversion.
-    created = []
-    try:
-        for name in missing:
-            target = ROOT / name
-            target.parent.mkdir(parents=True, exist_ok=True)
-            with (work / name).open("rb") as src, target.open("xb") as dst:
-                created.append(target)
-                shutil.copyfileobj(src, dst)
-    except BaseException:
-        for path in created:
-            path.unlink(missing_ok=True)
-        raise
+def install(work):
+    """Replace a complete, validated bank together, including on 5.7 upgrades."""
+    files = [Path(name) for name in FILES]
+    for name in files:
+        if not (work / name).is_file() or not (work / name).stat().st_size:
+            raise ValueError(f"Missing generated data: {name}")
+        if not (ROOT / name).resolve().is_relative_to(ROOT):
+            raise ValueError(f"Unexpected destination: {name}")
+    if not matches_sample(work) or not traversal_current(work):
+        raise ValueError("Expected a complete UE 5.9 animation catalog and traversal warp windows")
+    backup = ROOT / ".backups" / time.strftime("before-59-%Y%m%d-%H%M%S")
+    replaced = []
+    with tempfile.TemporaryDirectory(dir=ROOT, prefix=".gasp-stage-") as directory:
+        stage = Path(directory)
+        (stage / ".gdignore").touch()
+        for name in files:
+            (stage / name).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(work / name, stage / name)
+        try:
+            for name in files:
+                target = ROOT / name
+                target.parent.mkdir(parents=True, exist_ok=True)
+                previous = None
+                if target.exists():
+                    if not backup.exists():
+                        backup.mkdir(parents=True)
+                        (backup / ".gdignore").touch()
+                    previous = backup / name
+                    previous.parent.mkdir(parents=True, exist_ok=True)
+                    if previous.exists():
+                        raise FileExistsError(previous)
+                    target.replace(previous)
+                replaced.append((target, previous))
+                (stage / name).replace(target)
+        except BaseException:
+            for target, previous in reversed(replaced):
+                if previous:
+                    previous.replace(target)
+                else:
+                    target.unlink(missing_ok=True)
+            raise
+    if backup.exists():
+        print(f"Previous installation retained in {backup}")
 
+
+def matches_sample(root):
+    path = root / "mechanics/character/full_body/library.json"
+    try:
+        catalog = json.loads(path.read_text(encoding="utf-8"))
+        graph = json.loads(path.with_name("graph.json").read_text(encoding="utf-8"))
+        if not graph.get("graphs", {}).get("Mover", {}).get("chooser"):
+            return False
+    except (OSError, ValueError):
+        return False
+    return isinstance(catalog, dict) and len(catalog) == 1879 and "LookAtPOI_test_sprint_loop" in catalog
+
+
+TRAVERSAL_METADATA = Path("mechanics/character/full_body/traversal_cmc.json")
+TRAVERSAL_ROWS = 34
+TRAVERSAL_WINDOWS = 72
+WARP_TARGETS = {"FrontLedge", "BackLedge", "BackFloor"}
+
+
+def traversal_current(root):
+    try:
+        data = json.loads((root / TRAVERSAL_METADATA).read_text(encoding="utf-8"))
+        rows = [row for group in data.values() for row in group["rows"]]
+        if len(rows) != TRAVERSAL_ROWS or len({row["key"] for row in rows}) != TRAVERSAL_ROWS:
+            return False
+        return all(
+            isinstance(row["warp_windows"], list) and row["warp_windows"]
+            and all(isinstance(window, list) and len(window) == 5 and window[2] in WARP_TARGETS
+                    and isinstance(window[3], (int, float)) and math.isfinite(window[3]) and window[3] > 0
+                    and isinstance(window[4], bool)
+                    and all(isinstance(value, (int, float)) and math.isfinite(value)
+                            for value in window[:2])
+                    and 0 <= window[0] < window[1]
+                    for window in row["warp_windows"])
+            and row["warp_windows"] == sorted(row["warp_windows"], key=lambda window: window[0])
+            for row in rows
+        ) and sum(len(row["warp_windows"]) for row in rows) == TRAVERSAL_WINDOWS
+    except (OSError, ValueError, TypeError, KeyError, AttributeError):
+        return False
+
+
+def refresh_traversal(root, exports):
+    staging_root = root / ".godot/setup"
+    staging_root.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="traversal-", dir=staging_root) as directory:
+        work = Path(directory)
+        staged = work / TRAVERSAL_METADATA
+        staged.parent.mkdir(parents=True)
+        shutil.copyfile(root / TRAVERSAL_METADATA, staged)
+        try:
+            subprocess.run([sys.executable, "-B", ROOT / "dev/tools/bake_traversal.py",
+                            "--warp-windows-only", "--exports", exports.resolve()],
+                           cwd=work, check=True, creationflags=HIDDEN,
+                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        except subprocess.CalledProcessError:
+            print("Local traversal exports are incomplete. Setup will refresh from Unreal.", flush=True)
+            return False
+        if not traversal_current(work):
+            return False
+        staged.replace(root / TRAVERSAL_METADATA)
+        return True
+
+
+def current():
+    return not pending() and matches_sample(ROOT) and traversal_current(ROOT)
+
+
+NATIVE = Path("native/pose_search")
+NATIVE_FILES = (NATIVE / "bin/pose_search_trajectory.dll", NATIVE / "bin/pose_search.gdextension")
+NATIVE_STAMP = ROOT / ".godot/setup/trajectory-extension.txt"
+
+
+def native_current():
+    files = [ROOT / path for path in NATIVE_FILES]
+    dependencies = [
+        *(ROOT / NATIVE).glob("*.h"),
+        *(ROOT / NATIVE).glob("*.cpp"),
+        ROOT / NATIVE / "pose_search.gdextension.in",
+        ROOT / "dev/tools/native_build.py",
+        *(ROOT / "dev/tools").glob("native_trajectory_*.py"),
+    ]
+    if not NATIVE_STAMP.is_file() or not all(path.is_file() and path.stat().st_size for path in files):
+        return False
+    return NATIVE_STAMP.stat().st_mtime_ns >= max(path.stat().st_mtime_ns for path in files + dependencies)
+
+
+def build_native(editor, godot):
+    ue = Path(editor).resolve().parents[3]
+    if not (ue / "Engine/Build/Build.version").is_file():
+        raise ValueError(f"Cannot locate the installed UE 5.9 source from {editor}. Set GASP_EDITOR_59.")
+    toolchain = ROOT / ".godot/pose_build/toolchain"
+    cached = toolchain / "ziglang/zig.exe"
+    zig = str(cached) if cached.is_file() else shutil.which("zig")
+    if not zig:
+        print("Installing Zig for the native trajectory extension...", flush=True)
+        subprocess.run([sys.executable, "-m", "pip", "install", "--target", toolchain,
+                        "--only-binary=:all:", "ziglang==0.14.1"], check=True)
+        zig = str(cached)
+    print("Compiling trajectory code from the local UE 5.9 installation...", flush=True)
+    subprocess.run([sys.executable, "-B", ROOT / "dev/tools/native_build.py", "--unreal", ue,
+                    "--godot", godot, "--zig", zig], cwd=ROOT, check=True)
+    NATIVE_STAMP.parent.mkdir(exist_ok=True, parents=True)
+    NATIVE_STAMP.write_text("UE 5.9 trajectory extension built successfully.\n", encoding="utf-8")
 
 def main():
     if sys.version_info < (3, 10):
         raise ValueError("Python 3.10+ is required.")
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("sample", nargs="?", help="GameAnimationSample.uproject or its folder")
-    parser.add_argument("--editor", default=os.environ.get("GASP_EDITOR"))
+    parser.add_argument("--editor", default=os.environ.get("GASP_EDITOR_59") or os.environ.get("GASP_EDITOR"))
     parser.add_argument("--godot", default=os.environ.get("GODOT"))
+    parser.add_argument("--force", action="store_true", help="rebuild and back up existing banks")
     args = parser.parse_args()
-    missing = pending()
-    if not missing:
-        print("All local files are present. Open project.godot in Godot 4.8.")
+    data_current = not args.force and current()
+    if not args.force and not data_current and not pending() and matches_sample(ROOT):
+        for cache in (ROOT / ".godot", ROOT / ".godot/migrate59/.godot"):
+            exports = cache / "traversal_bp"
+            if exports.is_dir() and refresh_traversal(ROOT, exports):
+                print("Updated the traversal warp windows from local montage exports.", flush=True)
+                data_current = True
+                break
+    extension_current = native_current()
+    if data_current and extension_current:
+        print("UE 5.9 data already installed. Open project.godot in Godot 4.8.")
         return
-    source = choose_project(args.sample)
     program_files = Path(os.environ.get("ProgramFiles", "C:/Program Files"))
     steam = Path(os.environ.get("ProgramFiles(x86)", "C:/Program Files (x86)")) / "Steam"
     editor = executable(args.editor, [
-        program_files / "Epic Games/UE_5.7/Engine/Binaries/Win64/UnrealEditor-Cmd.exe",
-        shutil.which("UnrealEditor-Cmd.exe")], "Unreal Editor 5.7")
+        program_files / "Epic Games/UE_5.9/Engine/Binaries/Win64/UnrealEditor-Cmd.exe",
+        shutil.which("UnrealEditor-Cmd.exe")], "Unreal Editor 5.9")
     godot = executable(args.godot, [
         steam / "steamapps/common/Godot Engine/godot.windows.opt.tools.64.exe",
         shutil.which("godot")], "Godot 4.8")
@@ -242,6 +387,12 @@ def main():
                                       creationflags=HIDDEN, timeout=30)
     if not version.strip().startswith("4.8."):
         raise ValueError(f"Expected Godot 4.8, found {version.strip()}")
+    if not extension_current:
+        build_native(editor, godot)
+    if data_current:
+        print("Updated the UE 5.9 trajectory extension. Open project.godot in Godot 4.8.")
+        return
+    source = choose_project(args.sample)
     if shutil.disk_usage(tempfile.gettempdir()).free < 12 * 1024**3:
         raise ValueError("Free at least 12 GiB on the temporary drive before setup.")
     with tempfile.TemporaryDirectory(prefix="GASP-") as directory:
@@ -249,6 +400,9 @@ def main():
         work = Path(directory).resolve()
         env = environment(work)
         copy_tools(work)
+        for name in NATIVE_FILES:
+            (work / name).parent.mkdir(exist_ok=True, parents=True)
+            shutil.copyfile(ROOT / name, work / name)
         try:
             if subprocess.call([sys.executable, "-B", "-c", "import numpy"], stderr=subprocess.DEVNULL):
                 print("Installing NumPy in the temporary workspace...", flush=True)
@@ -258,7 +412,7 @@ def main():
                 env["PYTHONPATH"] = str(deps)
             export_sample(source, editor, work, env)
             build(work, godot, env)
-            install(work, missing)
+            install(work)
         except (OSError, RuntimeError, subprocess.SubprocessError):
             logs = ROOT / ".godot/setup"
             logs.mkdir(exist_ok=True, parents=True)
@@ -267,7 +421,7 @@ def main():
                     shutil.copyfile(work / name, logs / name)
             print(f"Setup failed. Available logs are in {logs}", file=sys.stderr)
             raise
-    print(f"Installed {len(missing)} files. Open project.godot in Godot 4.8 or use Run.cmd.")
+    print(f"Installed {len(FILES)} files. Open project.godot in Godot 4.8 or use Run.cmd.")
 
 
 if __name__ == "__main__":

@@ -25,13 +25,14 @@ func _clear(feet: Vector3) -> bool:
 var _trace := CapsuleShape3D.new()
 
 # SandboxCharacter_CMC.GetTraversalCheckInputs, centimetres converted to metres.
-func find(body: CharacterBody3D, capsule: CapsuleShape3D, direction: Vector3, reach: float, air: bool) -> bool:
+func find(body: CharacterBody3D, capsule: CapsuleShape3D, direction: Vector3, reach: float, air: bool,
+		origin := Vector3.INF) -> bool:
 	_space = body.get_world_3d().direct_space_state
 	_ray.exclude = [body.get_rid()]
 	_ray.collision_mask = body.collision_mask
 	_volume.exclude = _ray.exclude
 	_volume.collision_mask = body.collision_mask
-	var feet := body.global_position
+	var feet := body.global_position if origin == Vector3.INF else origin
 	_trace.radius = .30
 	_trace.height = 1.72 if air else 1.20
 	_volume.shape = _trace
