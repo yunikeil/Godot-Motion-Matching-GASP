@@ -2,9 +2,9 @@
 
 A third-person character controller written in GDScript for Godot 4.8. It adapts motion matching and parkour traversal from Epic Games’ [Game Animation Sample (GASP)](https://www.fab.com/listings/880e319a-a59e-4ed2-b268-b32dac7fa016) for Unreal Engine 5.9.
 
-**v0.2.0** includes a prebuilt Linux x86_64 demo and a Windows x64 source setup. Windows setup generates the game data and builds the trajectory extension from your local Unreal Engine 5.9 installation.
+**v0.2.0** includes prebuilt Windows and Linux x86_64 demos and a Windows x64 source setup. Windows setup generates the game data and builds the trajectory extension from your local Unreal Engine 5.9 installation.
 
-[Download v0.2.0 for Linux x86_64](https://github.com/yunikeil/Godot-Motion-Matching-GASP/releases/download/v0.2.0/GASP-Godot-v0.2.0-linux-x86_64.tar.gz) · [Build v0.2.0 from source](#build-from-source) · [Historical Windows demo (v0.1.0, UE 5.7)](https://github.com/yunikeil/Godot-Motion-Matching-GASP/releases/tag/v0.1.0) · [Changelog](CHANGELOG.md) · [Controls](#controls)
+[Download v0.2.0 for Windows x86_64](https://github.com/yunikeil/Godot-Motion-Matching-GASP/releases/download/v0.2.0/GASP-Godot-v0.2.0-windows-x86_64.zip) · [Download v0.2.0 for Linux x86_64](https://github.com/yunikeil/Godot-Motion-Matching-GASP/releases/download/v0.2.0/GASP-Godot-v0.2.0-linux-x86_64.tar.gz) · [Build v0.2.0 from source](#build-from-source) · [Changelog](CHANGELOG.md) · [Controls](#controls)
 
 ![Sprint, running hurdle and 180° turn at normal speed in Unreal Engine and Godot](docs/media/demo.gif)
 
@@ -45,14 +45,16 @@ The Unreal Engine 5.9 sample and the Godot 4.8 port receive the same timed movem
 
 ## Try v0.2.0
 
-Download the [Linux x86_64 demo](https://github.com/yunikeil/Godot-Motion-Matching-GASP/releases/download/v0.2.0/GASP-Godot-v0.2.0-linux-x86_64.tar.gz). The bundle runs without a local Godot or Unreal Engine installation. Read the bundled `DEMO-TERMS.txt` and keep the `.so` next to the executable.
+Both demos run without a Godot or Unreal Engine editor installation. Read the bundled `DEMO-TERMS.txt`.
+
+**Windows x86_64.** Download the [ZIP](https://github.com/yunikeil/Godot-Motion-Matching-GASP/releases/download/v0.2.0/GASP-Godot-v0.2.0-windows-x86_64.zip), choose **Extract All**, then launch `GASP-Godot/GASP-Godot.exe`. Keep the bundled DLLs next to the executable.
+
+**Linux x86_64.** Download the [archive](https://github.com/yunikeil/Godot-Motion-Matching-GASP/releases/download/v0.2.0/GASP-Godot-v0.2.0-linux-x86_64.tar.gz), then extract and launch it as shown below. Keep the bundled `.so` next to the executable.
 
 ```sh
 tar -xzf GASP-Godot-v0.2.0-linux-x86_64.tar.gz
 ./GASP-Godot/GASP-Godot.x86_64
 ```
-
-On Windows x64, follow the [source setup](#build-from-source).
 
 Step onto the blue **01** pad to your left. Hold **W + Shift** and press **Space** just before the orange barrier. Press **P** to see the trajectory path and sample-facing arrows in 3D, including height in the air. Press **F7** to see the source animation name as you turn.
 
