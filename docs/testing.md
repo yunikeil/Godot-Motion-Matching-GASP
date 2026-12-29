@@ -51,4 +51,4 @@ With the native extension enabled, 40 of 44 checks passed in the full run record
 
 ## Repository checks
 
-Run `python dev/tools/check_repository.py` with Python 3.10 or later to check the Git index for broken documentation links, Python syntax errors, files above 5 MB and accidentally staged runtime data. The [GitHub workflow](../.github/workflows/repository.yml) runs the same check on pushes and pull requests.
+Run `python dev/tools/check_repository.py` with Python 3.10 or later to check the Git index for broken documentation links, Python syntax errors, files that exceed their size budgets and accidentally staged runtime data. The file limit is 5 MB, with a 10 MB limit for the extended `docs/media/demo.gif`. The [GitHub workflow](../.github/workflows/repository.yml) runs the same check on pushes and pull requests.

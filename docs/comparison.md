@@ -2,6 +2,10 @@
 
 Both sides run the CMC controller in DefaultLevel. The left panel is Play In Editor in Unreal Engine 5.9.0. The right panel is the Godot 4.8 port using the 5.9 sample data. Each engine picks its own poses. The gray and orange characters have different materials, and the Godot character carries equipment.
 
+![Side-by-side sprint, hurdle and turn followed by Godot-only physics and NPC clips](media/demo.gif)
+
+The opening split-screen shows a sprint, running hurdle and 180° turn at normal speed. The full-width Godot footage that follows shows a pendulum fall, zero-gravity flight and a running tackle. The seven clips below compare individual movements at half speed.
+
 ## Acceleration and braking
 
 ![Run, sprint and brake in Unreal and Godot at half speed](media/sprint.gif)
@@ -42,7 +46,7 @@ The character runs off the circular platform without pressing jump. Both engines
 
 ## Capture method
 
-The simulation runs at 60 Hz with camera-facing strafing disabled. The ground clips use a side camera at a fixed height. The running jump uses a wider view. The camera follows elevation during the vault and high fall. Each clip uses every second simulation tick. The seven detailed comparisons play at 15 fps for **0.5×** speed. The [README demo](../README.md) plays excerpts from the sprint, hurdle and reversal at 30 fps for normal speed. Neither version interpolates frames. Each pair uses a shared input timeline, without shifting clips to match foot contacts.
+The simulation runs at 60 Hz with camera-facing strafing disabled. The ground clips use a side camera at a fixed height. The running jump uses a wider view. The camera follows elevation during the vault and high fall. Each clip uses every second simulation tick. The seven detailed comparisons play at 15 fps for **0.5×** speed. The split-screen opening of the [README demo](../README.md) plays excerpts from the sprint, hurdle and reversal at 30 fps for normal speed. The Godot-only tail uses separate gameplay captures. The comparison footage has no interpolated frames. Each pair uses a shared input timeline, without shifting clips to match foot contacts.
 
 The clips show individual runs. See the [UE 5.9 measurements and known differences](ue59-audit.md) for numerical comparisons.
 

@@ -39,8 +39,9 @@ def main():
         if (name in local or path.suffix.lower() in BLOCKED
                 or set(parts) & {".godot", ".backups", ".env", "dist"}):
             problems.append(f"Local-only file tracked: {name}")
-        if int(size) > 5_000_000:
-            problems.append(f"File exceeds the project's 5 MB budget: {name}")
+        limit = 10_000_000 if name == 'docs/media/demo.gif' else 5_000_000
+        if int(size) > limit:
+            problems.append(f"File exceeds the project's {limit // 1_000_000} MB budget: {name}")
         if path.suffix == ".py":
             ast.parse(git("show", ":" + name), filename=name)
         if path.suffix != ".md":

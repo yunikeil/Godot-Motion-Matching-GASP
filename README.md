@@ -1,15 +1,53 @@
 # Godot Motion Matching
 
-A third-person character controller written in GDScript for Godot 4.8. It adapts motion matching and parkour traversal from Epic Games’ [Game Animation Sample (GASP)](https://www.fab.com/listings/880e319a-a59e-4ed2-b268-b32dac7fa016) for Unreal Engine 5.9.
+A third-person character controller for Godot 4.8 with motion matching, parkour and active ragdolls. It adapts Epic Games’ [Game Animation Sample (GASP)](https://www.fab.com/listings/880e319a-a59e-4ed2-b268-b32dac7fa016) for Unreal Engine 5.9. The playable demo includes zero-gravity jumps, pendulum impacts and paired NPC tackles.
 
-**v0.2.0** includes prebuilt Windows and Linux x86_64 demos and a Windows x64 source setup. Windows setup generates the game data and builds the trajectory extension from your local Unreal Engine 5.9 installation.
+[Download for Windows x86_64](https://github.com/yunikeil/Godot-Motion-Matching-GASP/releases/download/v0.2.0/GASP-Godot-v0.2.0-windows-x86_64.zip) · [Download for Linux x86_64](https://github.com/yunikeil/Godot-Motion-Matching-GASP/releases/download/v0.2.0/GASP-Godot-v0.2.0-linux-x86_64.tar.gz) · [Build from source](#build-from-source) · [Changelog](CHANGELOG.md) · [Controls](#controls)
 
-[Download v0.2.0 for Windows x86_64](https://github.com/yunikeil/Godot-Motion-Matching-GASP/releases/download/v0.2.0/GASP-Godot-v0.2.0-windows-x86_64.zip) · [Download v0.2.0 for Linux x86_64](https://github.com/yunikeil/Godot-Motion-Matching-GASP/releases/download/v0.2.0/GASP-Godot-v0.2.0-linux-x86_64.tar.gz) · [Build v0.2.0 from source](#build-from-source) · [Changelog](CHANGELOG.md) · [Controls](#controls)
+![Unreal and Godot compare sprinting, hurdling and turning, followed by Godot pendulum ragdoll, zero-gravity flight and an NPC tackle](docs/media/demo.gif)
 
-![Sprint, running hurdle and 180° turn at normal speed in Unreal Engine and Godot](docs/media/demo.gif)
+## Gameplay
 
 <details>
-<summary>Show all seven slow-motion comparisons</summary>
+<summary>Ragdoll falls and recovery</summary>
+
+Press **F10** and cross the pendulum bridge. A swinging pendulum knocks the character off the bridge, and the character gets back up.
+
+![The character falls into a ragdoll and gets back up](docs/media/ragdoll.gif)
+
+</details>
+
+<details>
+<summary>Zero-gravity flight</summary>
+
+Press **F10** to visit the physics course, then jump into the zero-gravity zone and drift out to land.
+
+![The character moves through the zero-gravity course](docs/media/flight.gif)
+
+</details>
+
+<details>
+<summary>Paired NPC actions</summary>
+
+Press **F9** to visit the NPC level. Run toward an NPC with empty hands and press **F** within reach for a shoulder tackle. Both characters fall and get back up.
+
+![Paired character interaction in the NPC level](docs/media/action.gif)
+
+</details>
+
+<details>
+<summary>Traversal trajectory preview</summary>
+
+Switch to Mover with **N**, then press **P** to show the trajectory overlay. Approach the rail, press **Space** to vault, and follow the arc to the lower floor.
+
+![Mover previews the vault trajectory over a rail before landing on the floor below](docs/media/trajectory.gif)
+
+</details>
+
+## Unreal Engine and Godot comparisons
+
+<details>
+<summary>Watch seven slow-motion comparisons</summary>
 
 The Unreal Engine 5.9 sample and the Godot 4.8 port receive the same timed movement commands at 60 Hz. Each engine chooses its own animation. Watch which foot takes the landing and how the character turns when input reverses. [Capture notes](docs/comparison.md)
 
@@ -43,9 +81,9 @@ The Unreal Engine 5.9 sample and the Godot 4.8 port receive the same timed movem
 
 </details>
 
-## Try v0.2.0
+## Play the demo
 
-Both demos run without a Godot or Unreal Engine editor installation. Read the bundled `DEMO-TERMS.txt`.
+The demo runs without a Godot or Unreal Engine editor installation. Read the bundled `DEMO-TERMS.txt`.
 
 **Windows x86_64.** Download the [ZIP](https://github.com/yunikeil/Godot-Motion-Matching-GASP/releases/download/v0.2.0/GASP-Godot-v0.2.0-windows-x86_64.zip), choose **Extract All**, then launch `GASP-Godot/GASP-Godot.exe`. Keep the bundled DLLs next to the executable.
 
@@ -61,7 +99,7 @@ Step onto the blue **01** pad to your left. Hold **W + Shift** and press **Space
 - Start with Character Movement Component (CMC) and switch to Mover on the same course.
 - Vault walls, climb platforms and catch ledges across seven routes.
 - Browse 1,879 clips in the animation viewer or try seated interactions in the NPC level.
-- Try [paired takedowns and recovery](docs/paired-actions.md) on the NPC level. Press **F10** for pendulums, moving platforms and zero gravity. Switch between the grid, snow and mud to see [contact marks](docs/interactive-ground.md).
+- Try [paired takedowns and recovery](docs/paired-actions.md) on the NPC level. Press **F10** for pendulums, moving platforms and zero gravity.
 
 [![Seven-route obstacle course](docs/preview.jpg)](docs/gasp-port.md#obstacle-course)
 
@@ -75,7 +113,7 @@ The [controller](mechanics/character/full_body/controller.gd) selects a group of
 
 **Windows x64 setup** requires Unreal Engine 5.9 with its engine source files installed, Godot 4.8, Python 3.10 or later with pip, and at least 12 GiB free on the temporary drive.
 
-1. Clone this repository or download and extract the [v0.2.0 source ZIP](https://github.com/yunikeil/Godot-Motion-Matching-GASP/archive/refs/tags/v0.2.0.zip). Create a local UE 5.9 project from Epic's [Game Animation Sample](https://www.fab.com/listings/880e319a-a59e-4ed2-b268-b32dac7fa016).
+1. Clone this repository or download and extract the [source ZIP](https://github.com/yunikeil/Godot-Motion-Matching-GASP/archive/refs/tags/v0.2.0.zip). Create a local UE 5.9 project from Epic's [Game Animation Sample](https://www.fab.com/listings/880e319a-a59e-4ed2-b268-b32dac7fa016).
 2. Close the Godot project. Double-click [Install.cmd](Install.cmd) and select `GameAnimationSample.uproject` if prompted. The installer converts 1,879 animation clips, builds the models, levels and sounds, and compiles the trajectory extension from the installed Unreal source. The generated data and extension stay local.
 3. Launch [Run.cmd](Run.cmd), or open [project.godot](project.godot) in Godot and press **F5**. On later runs, go straight to this step.
 
@@ -106,7 +144,6 @@ Movement, weapons and camera controls appear at the bottom left. Character selec
 | E | Sit or stand in NPC Level |
 | F / G | Shove or tackle at a run / takedown in NPC Level, empty hands |
 | K | Fall and recover, empty hands |
-| F6 | Cycle grid, snow and mud in NPC Level |
 | Esc / left mouse button | Release / recapture the cursor |
 | F1 / F11 | Return to the course / toggle fullscreen |
 
