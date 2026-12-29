@@ -2,66 +2,56 @@
 
 A third-person character controller for Godot 4.8 with motion matching, parkour and active ragdolls. It adapts Epic Games’ [Game Animation Sample (GASP)](https://www.fab.com/listings/880e319a-a59e-4ed2-b268-b32dac7fa016) for Unreal Engine 5.9. The playable demo includes zero-gravity jumps, pendulum impacts and paired NPC tackles.
 
-[Download for Windows x86_64](https://github.com/yunikeil/Godot-Motion-Matching-GASP/releases/download/v0.2.0/GASP-Godot-v0.2.0-windows-x86_64.zip) · [Download for Linux x86_64](https://github.com/yunikeil/Godot-Motion-Matching-GASP/releases/download/v0.2.0/GASP-Godot-v0.2.0-linux-x86_64.tar.gz) · [Build from source](#build-from-source) · [Changelog](CHANGELOG.md) · [Controls](#controls)
+[Download for Windows x86_64](https://github.com/yunikeil/Godot-Motion-Matching-GASP/releases/download/v0.2.0/GASP-Godot-v0.2.0-windows-x86_64.zip) · [Download for Linux x86_64](https://github.com/yunikeil/Godot-Motion-Matching-GASP/releases/download/v0.2.0/GASP-Godot-v0.2.0-linux-x86_64.tar.gz) · [Build from source](#build-from-source) · [Capture notes](docs/comparison.md) · [Changelog](CHANGELOG.md) · [Controls](#controls)
 
-![Unreal and Godot side by side in sprints, hurdles, turns, pendulum falls, zero-gravity jumps and NPC tackles](docs/media/demo.gif)
+<img src="docs/media/demo.gif" alt="Unreal and Godot side by side in sprints, hurdles, turns, pendulum falls, zero-gravity jumps and NPC tackles" width="100%">
 
 <details>
 <summary>Watch all 11 Unreal Engine vs. Godot comparisons</summary>
 
-Unreal Engine 5.9 appears on the left and Godot 4.8 on the right. Watch how the characters plant their feet, turn and recover from impacts. [Capture notes](docs/comparison.md)
-
 **Sprint and stop · 0.5×**
 
-![Sprint and braking in Unreal Engine and Godot](docs/media/sprint.gif)
+<img src="docs/media/sprint.gif" alt="Sprint and braking in Unreal Engine and Godot" width="100%">
 
 **Running jump · 0.5×**
 
-![Running jump and landing in Unreal Engine and Godot](docs/media/jump.gif)
+<img src="docs/media/jump.gif" alt="Running jump and landing in Unreal Engine and Godot" width="100%">
 
 **180° turn · 0.5×**
 
-![Direction reversal in Unreal Engine and Godot](docs/media/pivot.gif)
+<img src="docs/media/pivot.gif" alt="Direction reversal in Unreal Engine and Godot" width="100%">
 
 **Climb from standing · 2.5 m wall · 0.5×**
 
-![Climbing onto a high wall from a standstill in Unreal Engine and Godot](docs/media/climb.gif)
+<img src="docs/media/climb.gif" alt="Climbing onto a high wall from a standstill in Unreal Engine and Godot" width="100%">
 
 **Running hurdle · 1 m barrier · 0.5×**
 
-![Clearing a low barrier on the run in Unreal Engine and Godot](docs/media/hurdle.gif)
+<img src="docs/media/hurdle.gif" alt="Clearing a low barrier on the run in Unreal Engine and Godot" width="100%">
 
 **Vault · 2.5 m drop · 0.5×**
 
-![Vaulting over a railing and landing on the lower floor in Unreal Engine and Godot](docs/media/vault.gif)
+<img src="docs/media/vault.gif" alt="Vaulting over a railing and landing on the lower floor in Unreal Engine and Godot" width="100%">
 
 **High fall · 30.2 m platform · 0.5×**
 
-![Running off the high platform and landing in Unreal Engine and Godot](docs/media/drop.gif)
+<img src="docs/media/drop.gif" alt="Running off the high platform and landing in Unreal Engine and Godot" width="100%">
 
-**Pendulum impact and recovery · 1×**
+**Pendulum impact and recovery · 0.5×**
 
-In Godot, press **F10** and cross the pendulum bridge. The character gets up automatically in Godot. In Unreal, press **Space** to get up.
+<img src="docs/media/ragdoll.gif" alt="The character falls into a ragdoll and gets back up" width="100%">
 
-![The character falls into a ragdoll and gets back up](docs/media/ragdoll.gif)
+**Zero-gravity flight · 0.5×**
 
-**Zero-gravity flight · 1×**
+<img src="docs/media/flight.gif" alt="The character moves through the zero-gravity course" width="100%">
 
-In Godot, press **F10** to visit the physics course, then jump into the zero-gravity zone and drift out to land. Godot lands about 0.37 seconds earlier in this run.
+**Running NPC tackle · 0.5×**
 
-![The character moves through the zero-gravity course](docs/media/flight.gif)
-
-**Running NPC tackle · 1×**
-
-For this capture, a script plays the paired animations in Unreal and switches both characters to Chaos physics. In Godot, press **F9**, run toward an NPC with empty hands, and press **F** within reach to tackle.
-
-![Shoulder tackle followed by both characters falling in Unreal and Godot](docs/media/action.gif)
+<img src="docs/media/action.gif" alt="Shoulder tackle followed by both characters falling in Unreal and Godot" width="100%">
 
 **Vault trajectory preview · 0.5×**
 
-In Godot, switch to Mover with **N**, then press **P** to show the trajectory overlay. Approach the rail, press **Space** to vault, and follow the arc to the lower floor.
-
-![Mover previews the vault trajectory over a rail before landing on the floor below](docs/media/trajectory.gif)
+<img src="docs/media/trajectory.gif" alt="Mover previews the vault trajectory over a rail before landing on the floor below" width="100%">
 
 </details>
 
