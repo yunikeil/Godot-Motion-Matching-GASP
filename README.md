@@ -6,48 +6,8 @@ A third-person character controller for Godot 4.8 with motion matching, parkour 
 
 ![Unreal and Godot compare sprinting, hurdling and turning, followed by Godot pendulum ragdoll, zero-gravity flight and an NPC tackle](docs/media/demo.gif)
 
-## Gameplay
-
 <details>
-<summary>Ragdoll falls and recovery</summary>
-
-Press **F10** and cross the pendulum bridge. A swinging pendulum knocks the character off the bridge, and the character gets back up.
-
-![The character falls into a ragdoll and gets back up](docs/media/ragdoll.gif)
-
-</details>
-
-<details>
-<summary>Zero-gravity flight</summary>
-
-Press **F10** to visit the physics course, then jump into the zero-gravity zone and drift out to land.
-
-![The character moves through the zero-gravity course](docs/media/flight.gif)
-
-</details>
-
-<details>
-<summary>Paired NPC actions</summary>
-
-Press **F9** to visit the NPC level. Run toward an NPC with empty hands and press **F** within reach for a shoulder tackle. Both characters fall and get back up.
-
-![Paired character interaction in the NPC level](docs/media/action.gif)
-
-</details>
-
-<details>
-<summary>Traversal trajectory preview</summary>
-
-Switch to Mover with **N**, then press **P** to show the trajectory overlay. Approach the rail, press **Space** to vault, and follow the arc to the lower floor.
-
-![Mover previews the vault trajectory over a rail before landing on the floor below](docs/media/trajectory.gif)
-
-</details>
-
-## Unreal Engine and Godot comparisons
-
-<details>
-<summary>Watch seven slow-motion comparisons</summary>
+<summary>Watch 7 Unreal Engine vs. Godot comparisons and 4 Godot gameplay clips</summary>
 
 The Unreal Engine 5.9 sample and the Godot 4.8 port receive the same timed movement commands at 60 Hz. Each engine chooses its own animation. Watch which foot takes the landing and how the character turns when input reverses. [Capture notes](docs/comparison.md)
 
@@ -78,6 +38,30 @@ The Unreal Engine 5.9 sample and the Godot 4.8 port receive the same timed movem
 **High fall · 30.2 m platform · 0.5×**
 
 ![Running off the high platform and landing in Unreal Engine and Godot](docs/media/drop.gif)
+
+**Pendulum impact and recovery · Godot**
+
+Press **F10** and cross the pendulum bridge. A swinging pendulum knocks the character off the bridge, and the character gets back up.
+
+![The character falls into a ragdoll and gets back up](docs/media/ragdoll.gif)
+
+**Zero-gravity flight · Godot**
+
+Press **F10** to visit the physics course, then jump into the zero-gravity zone and drift out to land.
+
+![The character moves through the zero-gravity course](docs/media/flight.gif)
+
+**Running NPC tackle · Godot**
+
+Press **F9** to visit the NPC level. Run toward an NPC with empty hands and press **F** within reach for a shoulder tackle. Both characters fall and get back up.
+
+![Paired character interaction in the NPC level](docs/media/action.gif)
+
+**Vault trajectory preview · Godot**
+
+Switch to Mover with **N**, then press **P** to show the trajectory overlay. Approach the rail, press **Space** to vault, and follow the arc to the lower floor.
+
+![Mover previews the vault trajectory over a rail before landing on the floor below](docs/media/trajectory.gif)
 
 </details>
 
